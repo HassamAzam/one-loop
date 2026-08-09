@@ -1,0 +1,29 @@
+{
+  "skill_name": "designer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I need to design a leave encashment feature for our ERP. Employees should be able to apply to encash their unused leaves at year end, their manager approves or rejects, and approved ones show up for HR to process in payroll. Plan it end to end and design it.",
+      "expected_output": "A plan.md following the template (actors incl. employee/manager/HR, flow map, screen+state inventory, edge cases like insufficient balance), pausing for sign-off. Then hi-fi HTML mockups of the shortlisted screens with screenshots, tokens.css-driven, realistic ERP-domain data. After the user feedback round it must NOT declare the work done: it runs the consistency gate, stages the screens into the Claude Design project under features/leave-encashment/, and prepares a review packet for Nouman (product owner) — no implementation offered before his approval.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "just mock up the approvals inbox screen for me — the one where a manager sees pending requests and can approve/reject. hi-fi please, should look like it belongs in our app",
+      "expected_output": "Jumps to Stage 2 without forcing a full plan: a single self-contained HTML mockup + screenshot of an approvals inbox with realistic varied rows (statuses, names, truncation case), inside an app shell, tokens-driven, then invites a feedback round. Mentions the Nouman review gate as the next step once the user is happy.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Feedback on the designs: 1) primary buttons should be green not blue — that's our brand color, 2) the requests table feels too cramped, add breathing room, 3) don't use ALL CAPS for column headers anywhere, it looks aggressive.",
+      "expected_output": "Classifies items 1 and 3 as SYSTEM (applied to tokens.css + all screens + appended to design-system/notes.md with date, attribution, and why) and item 2 as LOCAL (that screen only, logged). Re-renders, re-screenshots, presents a what-changed list mapped to the three items, logs the round in feedback-log.md.",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "Nouman reviewed the leave encashment designs and replied: 'Looks good overall. Move the summary cards above the table, and use our standard status chips instead of these pills. Approved from my side once I see those two fixed.' Apply his feedback and get it back to him.",
+      "expected_output": "Treats this as changes-requested, NOT approval (conditional approval is not approval). Applies both items with attribution to Nouman (chips likely a consistency fix), re-stages to the Claude Design project, re-captures screenshots from there, prepares a resend packet describing exactly what changed, and confirms with the user before anything is sent. Does not mark the feature approved and does not start implementation.",
+      "files": []
+    }
+  ]
+}

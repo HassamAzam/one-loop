@@ -1,0 +1,20 @@
+# One Loop persona app: DevLoop. Create from manifest (see README.md).
+# Token env var after install: SLACK_BOT_TOKEN_DEV (xoxb-...).
+display_information:
+  name: one-loop-dev
+  description: "One Loop Dev — implements Selected For Development tickets in arbisoft/erp"
+  background_color: "#1f2d3d"
+features:
+  bot_user:
+    display_name: one-loop-dev
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - channels:read
+      - channels:join
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

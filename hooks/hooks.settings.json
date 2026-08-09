@@ -1,0 +1,141 @@
+{
+  "//": "One Loop guardrail hooks block. Merged into ~/.claude/settings.json by scripts/install-hooks.sh (never edit settings.json by hand for these). Every command is shell-gated on ONELOOP_ROLE so Hassam's own interactive sessions pay ~1ms and are otherwise untouched; the scripts ALSO self-gate as defense in depth. Matchers containing ( | ) are regexes and are anchored ^...$ so e.g. mcp__gitlab__update_issue cannot substring-match mcp__gitlab__update_issue_note. Node binary resolves from PATH; override with ONELOOP_NODE=/path/to/node.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/pause-check.js",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__gitlab__(create_issue|update_issue|create_label|update_label|delete_label)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/label-guard.js",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "^(Bash|mcp__gitlab__(create_merge_request|update_merge_request|merge_merge_request|push_files|create_branch|delete_branch|protect_branch|unprotect_branch|update_default_branch|update_project))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/git-guard.js",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "^(Write|Edit|NotebookEdit|mcp__gitlab__(create_or_update_file|push_files))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/write-scope.js",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/log-event.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(WebFetch|mcp__gitlab__(get_|list_|mr_discussions).*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/injection-scan.js",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/log-event.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/budget-gate.js",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/log-event.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/archive-transcript.js",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/log-event.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/log-event.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/subagent-capture.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/precompact-guard.js",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

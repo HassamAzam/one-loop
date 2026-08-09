@@ -1,0 +1,20 @@
+# One Loop persona app: QA agent. Create from manifest (see README.md).
+# Token env var after install: SLACK_BOT_TOKEN_QA (xoxb-...).
+display_information:
+  name: one-loop-qa
+  description: "One Loop QA — drafts test cases and runs browser QA against dev/stage"
+  background_color: "#1f2d3d"
+features:
+  bot_user:
+    display_name: one-loop-qa
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - channels:read
+      - channels:join
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

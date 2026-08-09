@@ -1,0 +1,7 @@
+.env
+node_modules/
+state/
+logs/
+*.log
+.DS_Store
+one-loop-worktrees/

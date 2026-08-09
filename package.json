@@ -1,0 +1,26 @@
+{
+  "name": "one-loop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI-agent sprint automation for arbisoft/erp: supervisor-scheduled Claude agent loops, guardrail hooks, local dashboard, Slack gate layer.",
+  "scripts": {
+    "up": "tsx src/up.ts",
+    "supervisor": "tsx src/supervisor.ts",
+    "dashboard": "tsx dashboard/server.ts",
+    "approver": "tsx slack/approver.ts",
+    "blockers:once": "tsx dashboard/blockers.ts --once",
+    "check": "tsc --noEmit && for f in hooks/*.js slack/*.js; do node --check \"$f\" || exit 1; done && echo 'check clean'"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.77",
+    "@slack/bolt": "^4.7.3",
+    "better-sqlite3": "^12.11.1",
+    "dotenv": "^16.6.1",
+    "tsx": "^4.23.11"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.20.1",
+    "typescript": "^5.9.3"
+  }
+}

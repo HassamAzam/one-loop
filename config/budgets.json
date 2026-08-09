@@ -1,0 +1,11 @@
+{
+  "_comment": "USD per loop per day (alert threshold at 80%, hard skip at 100%). '_total' is the global daily cap enforced by the supervisor and the SessionStart budget-gate hook (also overridable via ONELOOP_DAILY_CAP_USD). Per-loop numbers sum to the $25 default; tune after week 1. Keys other than loop names start with '_' so dashboards reading budgets[loop] are unaffected.",
+  "_total": 25,
+  "pm": 1,
+  "designer": 4,
+  "devloop": 10,
+  "codereview": 3,
+  "qa": 4,
+  "automation": 2,
+  "orchestrator": 1
+}

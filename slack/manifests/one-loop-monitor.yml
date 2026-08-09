@@ -1,0 +1,37 @@
+# One Loop persona app: orchestrator/announcer AND the approver app — the only
+# interactive (Socket Mode) app; all button-bearing gate messages are posted
+# with this app's token because Slack routes a button click to the app that
+# posted the message. One live process, seven identities.
+#
+# Tokens after install:
+#   SLACK_BOT_TOKEN_MONITOR (xoxb-...)  — OAuth & Permissions page
+#   SLACK_APP_TOKEN_MONITOR (xapp-...)  — Basic Information -> App-Level Tokens
+#                                          -> Generate Token, scope connections:write
+display_information:
+  name: one-loop-monitor
+  description: "One Loop orchestrator/announcer + human approval gates (buttons live here)"
+  background_color: "#4a154b"
+features:
+  bot_user:
+    display_name: one-loop-monitor
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - channels:read
+      - channels:join
+      - channels:history     # message.channels events -> SQLite mirror
+      - reactions:read       # reaction_added events + reactions.get fallback approvals
+      - app_mentions:read    # humans can @one-loop-monitor to ask for status
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - reaction_added
+      - app_mention
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

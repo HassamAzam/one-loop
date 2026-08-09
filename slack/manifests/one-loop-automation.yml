@@ -1,0 +1,20 @@
+# One Loop persona app: Automation loop. Create from manifest (see README.md).
+# Token env var after install: SLACK_BOT_TOKEN_AUTOMATION (xoxb-...).
+display_information:
+  name: one-loop-automation
+  description: "One Loop Automation — stage regression runs and release clearance"
+  background_color: "#1f2d3d"
+features:
+  bot_user:
+    display_name: one-loop-automation
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - channels:read
+      - channels:join
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

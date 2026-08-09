@@ -1,0 +1,43 @@
+{
+  "_comment": "The GitLab label state machine for arbisoft/erp. 'closedSet' is every label agents may ever touch. 'machineSwapSet' is the 7-label swap machine (ids 418-424). 'Design' is the designer-path trigger tag (candidate id 362, UNCONFIRMED) and 'Need discussion/confirmation' is the PM clarification tag — both are inside the closed set but OUTSIDE the swap machine; agent swaps of 'Design' stay denied until a fresh ruling (allowDesignSwap=false). Markers (Minor/Major/AI/No QA) persist forever and are never removed by any agent; 'AI' (id 1294) is mandatory on bot-owned tickets. 'transitions' lists every machine-legal swap keyed by name with the role allowed to perform it; the two humanOnly swaps appear in no role's list by design.",
+  "closedSet": [
+    "Need discussion/confirmation",
+    "Design",
+    "Selected For Development",
+    "In Progress",
+    "In Review",
+    "Ready to be Merged (Approved)",
+    "In QA",
+    "QA Issues",
+    "Ready For Deployment"
+  ],
+  "machineSwapSet": [
+    "Selected For Development",
+    "In Progress",
+    "In Review",
+    "Ready to be Merged (Approved)",
+    "In QA",
+    "QA Issues",
+    "Ready For Deployment"
+  ],
+  "designTag": "Design",
+  "needsDiscussionTag": "Need discussion/confirmation",
+  "allowDesignSwap": false,
+  "markers": ["Minor", "Major", "AI", "No QA"],
+  "permanent": ["AI"],
+  "transitions": {
+    "dev_claim": { "role": "devloop", "remove": ["Selected For Development"], "add": ["In Progress"] },
+    "dev_to_review": { "role": "devloop", "remove": ["In Progress"], "add": ["In Review"] },
+    "dev_release": { "role": "devloop", "remove": ["In Progress"], "add": ["Selected For Development"] },
+    "review_approved": { "role": "codereview", "remove": ["In Review"], "add": ["Ready to be Merged (Approved)"] },
+    "qa_pass": { "role": "qa", "remove": ["In QA"], "add": ["Ready For Deployment"] },
+    "qa_fail": { "role": "qa", "remove": ["In QA"], "add": ["QA Issues", "Selected For Development"] },
+    "automation_reopen": { "role": "automation", "remove": [], "add": ["QA Issues", "Selected For Development"] },
+    "automation_reopen_rfd": { "role": "automation", "remove": ["Ready For Deployment"], "add": ["QA Issues", "Selected For Development"] },
+    "design_to_dev": { "role": "designer", "remove": ["Design"], "add": ["Selected For Development"], "_gated": "denied while allowDesignSwap=false — designer pings the human reviewer instead" }
+  },
+  "humanOnly": [
+    { "remove": ["Ready to be Merged (Approved)"], "add": ["In QA"], "_why": "human merges the MR, then swaps" },
+    { "remove": ["QA Issues"], "add": ["In QA"], "_why": "human deploys dev->stage, then swaps to trigger re-test" }
+  ]
+}

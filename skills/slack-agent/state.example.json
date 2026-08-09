@@ -1,0 +1,11 @@
+{
+  "channel_id": null,
+  "channel_name": null,
+  "last_ts": null,
+  "processed_ts": [],
+  "queued_commands": [],
+  "quiet_iterations": 0,
+  "jobs": [],
+  "bot_user_id": null,
+  "agent_threads": {}
+}

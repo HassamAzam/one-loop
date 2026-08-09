@@ -1,0 +1,21 @@
+# One Loop persona app: PM loop. Create at https://api.slack.com/apps ->
+# "Create New App" -> "From a manifest" -> Arbisoft workspace -> paste this YAML.
+# Token env var after install: SLACK_BOT_TOKEN_PM (xoxb-...).
+display_information:
+  name: one-loop-pm
+  description: "One Loop PM — scopes Plane tickets into arbisoft/erp GitLab tickets"
+  background_color: "#1f2d3d"
+features:
+  bot_user:
+    display_name: one-loop-pm
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - chat:write        # post status lines / thread events
+      - channels:read     # resolve channel ids
+      - channels:join     # self-join public #oneloop-* channels (bootstrap-join.js)
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

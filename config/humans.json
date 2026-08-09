@@ -1,0 +1,9 @@
+{
+  "_comment": "PLACEHOLDER Slack user ids — fill before going live. Find each id in Slack: profile -> three-dot menu -> 'Copy member ID' (starts with U or W), or via users.list with the monitor token. 'owner' is Hassam (default mention for stuck/stale alerts); 'design_review' is Nouman (design sign-off gate); 'qa_cases' is the QA lead (test-case approval gate); 'merge' is the human who merges approved MRs; 'deploy' is the human who deploys dev->stage; 'ws_go_ahead' is the WS-management go-ahead contact.",
+  "owner": "U_HASSAM_FILL_IN",
+  "merge": "U_MERGE_FILL_IN",
+  "deploy": "U_DEPLOY_FILL_IN",
+  "design_review": "U_NOUMAN_FILL_IN",
+  "qa_cases": "U_QA_FILL_IN",
+  "ws_go_ahead": "U_WSMGMT_FILL_IN"
+}

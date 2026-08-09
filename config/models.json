@@ -1,0 +1,19 @@
+{
+  "_comment": "Model tier registry for One Loop. 'tiers' maps tier name -> model id. 'loops' assigns each loop a WORKER tier (scans always use the 'scan' tier). 'overrides' may pin an exact model id per loop and wins over the tier assignment — e.g. {\"qa\": \"claude-sonnet-5\"} to run QA execution on Sonnet while test-case authoring stays prompt-side. Heavy tier defaults to claude-opus-5 per the 2026-08-05 rulings.",
+  "tiers": {
+    "scan": "claude-haiku-4-5-20251001",
+    "light": "claude-haiku-4-5-20251001",
+    "standard": "claude-sonnet-5",
+    "heavy": "claude-opus-5"
+  },
+  "loops": {
+    "pm": "light",
+    "designer": "standard",
+    "devloop": "heavy",
+    "codereview": "standard",
+    "qa": "heavy",
+    "automation": "standard",
+    "orchestrator": "heavy"
+  },
+  "overrides": {}
+}

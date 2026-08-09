@@ -1,0 +1,25 @@
+{
+  "//": "Type-check only (noEmit) — everything executes through tsx. moduleResolution 'bundler' matches tsx/esbuild semantics: '.js'-extension relative imports resolve to the .ts sources, extensionless relative imports work, and the CJS slack/*.js modules are consumed via esModuleInterop. hooks/ is deliberately excluded: plain dependency-free CJS validated by `node --check` in npm run check.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "allowJs": true,
+    "checkJs": false,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "dashboard/**/*.ts",
+    "slack/**/*.ts",
+    "slack/**/*.js"
+  ],
+  "exclude": ["node_modules", "state", "logs", "skills", "hooks"]
+}

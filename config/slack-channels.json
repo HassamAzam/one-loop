@@ -1,0 +1,13 @@
+{
+  "_comment": "Slack channel IDs (C0...) for the One Loop channels. Get an ID from the channel's 'View channel details' modal (bottom of the About tab) or conversations.list. The plan-era env vars ONELOOP_FEED_CHANNEL / ONELOOP_DESIGN_CHANNEL / ONELOOP_APPROVALS_CHANNEL / ONELOOP_ALERTS_CHANNEL / WS_MANAGEMENT_CHANNEL override these values when set.",
+  "_comment_feed": "#oneloop-feed — one edited status root per ticket + per-iteration lines from all personas",
+  "feed": "C_REPLACE_FEED",
+  "_comment_design": "#oneloop-design — designer mockup uploads + human design feedback in ticket threads",
+  "design": "C_REPLACE_DESIGN",
+  "_comment_approvals": "#oneloop-approvals — human gate messages with Approve/Reject buttons (monitor persona)",
+  "approvals": "C_REPLACE_APPROVALS",
+  "_comment_alerts": "#oneloop-alerts — blockers, budget trips, maintenance escalations (monitor persona)",
+  "alerts": "C_REPLACE_ALERTS",
+  "_comment_ws_management": "existing ws-management channel — orchestrator digests + release go-ahead",
+  "ws_management": "C_REPLACE_WS_MANAGEMENT"
+}
