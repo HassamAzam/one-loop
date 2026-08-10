@@ -1,41 +1,56 @@
 {
-  "_comment": "One Loop QUOTA budget. UNITS ARE TOKENS, NOT DOLLARS. This machine runs on a Claude Max 20x subscription (~/.claude.json oauthAccount.organizationRateLimitTier = default_claude_max_20x), so there is no metered API bill to cap — the real constraint is the subscription's rolling 5-hour and 7-day usage windows, and those windows are SHARED with Hassam's own interactive Claude Code and claude.ai work. The job of this file is therefore not 'spend less money', it is 'leave Hassam enough of his own window'. Enforced by hooks/budget-gate.js (SessionStart) and src/lib/quota.ts (supervisor).",
-
-  "_units": "Weighted tokens ('input-token-equivalents'). Raw token counts are not comparable to each other — an output token costs ~5x an input token and a cache-read token ~0.1x — so every count is multiplied by the weights below before it is compared to a cap. Weights are the Sonnet list-price ratios (in $3 / out $15 / cache-write $3.75 / cache-read $0.30 per MTok), which makes 1 weighted token ~= 1 input token of burn regardless of where it came from.",
+  "_comment": "One Loop QUOTA budget. UNITS ARE TOKENS, NOT DOLLARS. This machine runs on a Claude Max 20x subscription (~/.claude.json oauthAccount.organizationRateLimitTier = default_claude_max_20x), so there is no metered API bill to cap \u2014 the real constraint is the subscription's rolling 5-hour and 7-day usage windows, and those windows are SHARED with Hassam's own interactive Claude Code and claude.ai work. The job of this file is therefore not 'spend less money', it is 'leave Hassam enough of his own window'. Enforced by hooks/budget-gate.js (SessionStart) and src/lib/quota.ts (supervisor).",
+  "_units": "Weighted tokens ('input-token-equivalents'). Raw token counts are not comparable to each other \u2014 an output token costs ~5x an input token and a cache-read token ~0.1x \u2014 so every count is multiplied by the weights below before it is compared to a cap. Weights are the Sonnet list-price ratios (in $3 / out $15 / cache-write $3.75 / cache-read $0.30 per MTok), which makes 1 weighted token ~= 1 input token of burn regardless of where it came from.",
   "weights": {
     "input": 1,
     "output": 5,
     "cache_creation": 1.25,
     "cache_read": 0.1
   },
-
   "_ceilings": "SELF-IMPOSED, not the plan limit. Anthropic publishes NO token numbers for Max 20x (only relative multipliers), so these are a starting allowance for the FLEET ONLY, chosen to be a clear minority of an observed real 5-hour block on this machine (~39.4M raw tokens / ~15M weighted in one block). Tune after a week against /usage. window_hours mirrors the documented 5-hour subscription session window.",
   "window_hours": 5,
-  "window_tokens": 4000000,
-  "day_tokens": 12000000,
+  "window_tokens": 25000000,
+  "day_tokens": 75000000,
   "warn_pct": 80,
-
-  "_reserve": "The headroom held back for HASSAM. pause_at_five_hour_pct / pause_at_seven_day_pct are compared against the ACCOUNT-WIDE window utilisation (fleet + his interactive sessions + claude.ai), read from the status-line signal file if it is being harvested — see README 'Running on a Max subscription'. At 70 the fleet stops claiming new work once 70% of a window is gone, i.e. the last 30% of every window is his. Without the signal file the fleet falls back to its own token ceilings above, which is why those are deliberately conservative. signal_max_age_min: a harvested reading older than this is treated as unknown and ignored (it only refreshes while an interactive session is open).",
+  "_reserve": "The headroom held back for HASSAM. pause_at_five_hour_pct / pause_at_seven_day_pct are compared against the ACCOUNT-WIDE window utilisation (fleet + his interactive sessions + claude.ai), read from the status-line signal file if it is being harvested \u2014 see README 'Running on a Max subscription'. At 70 the fleet stops claiming new work once 70% of a window is gone, i.e. the last 30% of every window is his. Without the signal file the fleet falls back to its own token ceilings above, which is why those are deliberately conservative. signal_max_age_min: a harvested reading older than this is treated as unknown and ignored (it only refreshes while an interactive session is open).",
   "reserve": {
     "pause_at_five_hour_pct": 70,
     "pause_at_seven_day_pct": 70,
     "signal_max_age_min": 90
   },
-
   "_loops": "Per-loop shares of the ceilings above; the two columns sum exactly to window_tokens / day_tokens. Proportions carried over from the old USD split (dev 40%, designer 16%, qa 16%, review 12%, automation 8%, pm 4%, orchestrator 4%). A loop that exhausts its own share stops while the others keep running.",
   "loops": {
-    "pm":           { "window_tokens":  160000, "day_tokens":  480000 },
-    "designer":     { "window_tokens":  640000, "day_tokens": 1920000 },
-    "devloop":      { "window_tokens": 1600000, "day_tokens": 4800000 },
-    "codereview":   { "window_tokens":  480000, "day_tokens": 1440000 },
-    "qa":           { "window_tokens":  640000, "day_tokens": 1920000 },
-    "automation":   { "window_tokens":  320000, "day_tokens":  960000 },
-    "orchestrator": { "window_tokens":  160000, "day_tokens":  480000 }
+    "pm": {
+      "window_tokens": 1000000,
+      "day_tokens": 3000000
+    },
+    "designer": {
+      "window_tokens": 4000000,
+      "day_tokens": 12000000
+    },
+    "devloop": {
+      "window_tokens": 10000000,
+      "day_tokens": 30000000
+    },
+    "codereview": {
+      "window_tokens": 3000000,
+      "day_tokens": 9000000
+    },
+    "qa": {
+      "window_tokens": 4000000,
+      "day_tokens": 12000000
+    },
+    "automation": {
+      "window_tokens": 2000000,
+      "day_tokens": 6000000
+    },
+    "orchestrator": {
+      "window_tokens": 1000000,
+      "day_tokens": 3000000
+    }
   },
-
-  "_usd_note": "ESTIMATE ONLY — NOT A REAL CHARGE. On a Max/Pro subscription total_cost_usd is computed locally from token counts at standard API list rates and, per Anthropic, 'isn't relevant for billing purposes'. Nothing below is billed to anyone. usd_cap_estimate exists purely so the dashboard has a familiar-looking secondary number; it gates NOTHING.",
+  "_usd_note": "ESTIMATE ONLY \u2014 NOT A REAL CHARGE. On a Max/Pro subscription total_cost_usd is computed locally from token counts at standard API list rates and, per Anthropic, 'isn't relevant for billing purposes'. Nothing below is billed to anyone. usd_cap_estimate exists purely so the dashboard has a familiar-looking secondary number; it gates NOTHING.",
   "usd_cap_estimate": 40,
-
   "_pause": "How long the fleet stays parked after a subscription limit is actually hit, when the reset time cannot be parsed out of the error text. Session/Opus limits reset within a 5h window so an hour then re-checking is cheap; a weekly limit resets at a fixed per-account time that we cannot know, so re-check every 6h rather than blindly sleeping for a week.",
   "pause_defaults": {
     "session_minutes": 60,
