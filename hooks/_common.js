@@ -19,6 +19,15 @@
  * ONELOOP_GITLAB_HOST, ONELOOP_GITLAB_PROJECT. Token fallback: parse the
  * mode-600 <ONELOOP_HOME>/.env for GITLAB_READ_TOKEN= / GITLAB_TOKEN=
  * (session env is scrubbed; hooks read the file directly).
+ *
+ * NETWORK: GitLab is only reachable over the FortiClient VPN. When a read
+ * fails, WHY it failed decides what the agent should be told: "the network is
+ * down, stop and end your turn" is a completely different instruction from
+ * "your token is wrong" or "that ticket does not exist", and a guard that
+ * blurs them teaches the model to retry in a loop against a dead link.
+ * gitlabGetResult()/issueLabelsResult() carry that classification;
+ * networkPause()/networkCheck() read the supervisor's state/PAUSE-NETWORK
+ * circuit breaker (src/lib/reachability.ts).
  */
 
 const fs = require('node:fs');
@@ -32,6 +41,8 @@ const ONELOOP = process.env.ONELOOP_HOME ||
 const STATE = path.join(ONELOOP, 'state');
 const DB = path.join(STATE, 'oneloop.db');
 const PAUSE = path.join(STATE, 'PAUSE');
+/** Machine-set, auto-clearing network park. NEVER confused with PAUSE above. */
+const NETWORK_PAUSE = path.join(STATE, 'PAUSE-NETWORK');
 const FALLBACK_LOG = path.join(STATE, 'events-fallback.jsonl');
 const ERROR_LOG = path.join(STATE, 'hook-errors.log');
 
@@ -197,6 +208,64 @@ function pauseCheck(tool) {
   }
 }
 
+// ----------------------------------------------------------- network park
+/**
+ * How long state/PAUSE-NETWORK is believed without a refresh. The supervisor
+ * re-stamps checked_at every tick while the circuit is open, so a file older
+ * than this means the supervisor is gone -- and a dead supervisor must not
+ * wedge every session's GitLab access forever. Mirrors ONELOOP_NET_STALE_MS in
+ * src/lib/reachability.ts (session env is scrubbed, so the default rules).
+ */
+const NETWORK_PAUSE_STALE_MS =
+  Number(process.env.ONELOOP_NET_STALE_MS) > 0
+    ? Number(process.env.ONELOOP_NET_STALE_MS) : 15 * 60 * 1000;
+
+/** The live network park written by the supervisor's circuit breaker, or null. */
+function networkPause() {
+  try {
+    if (!fs.existsSync(NETWORK_PAUSE)) return null;
+    const p = JSON.parse(fs.readFileSync(NETWORK_PAUSE, 'utf8'));
+    const checked = Date.parse(p.checked_at || p.set_at || '');
+    if (!Number.isFinite(checked) ||
+        Date.now() - checked > NETWORK_PAUSE_STALE_MS) return null;
+    return p;
+  } catch (err) {
+    logFailure('networkPause', err);   // fail-open, logged
+    return null;
+  }
+}
+
+/** Shared wording. One instruction, repeated identically everywhere: STOP. */
+function unreachableText(detail) {
+  return 'GitLab is UNREACHABLE from this machine right now' +
+    (detail ? ` (${String(detail).slice(0, 160)})` : '') +
+    '. This is a network partition -- the FortiClient VPN dropping is the usual ' +
+    'cause -- not something you can fix, and NOT something retrying will solve. ' +
+    'Do not try another GitLab call, another tool, or a workaround. STOP NOW: ' +
+    'end your turn with a one-line summary saying GitLab was unreachable and ' +
+    'what you had done locally up to this point. One Loop\'s supervisor is ' +
+    'already polling for the connection and will re-run this work automatically ' +
+    'once it is back; nothing is lost by stopping.';
+}
+
+/**
+ * Deny GitLab tool calls while the circuit breaker is open. In-flight sessions
+ * are deliberately NOT killed -- local work (an edit in a worktree, a test run)
+ * is still worth finishing -- they just must not start new GitLab calls.
+ */
+function networkCheck(tool) {
+  try {
+    const t = String(tool || '');
+    if (!t.startsWith('mcp__gitlab__')) return;
+    const p = networkPause();
+    if (!p) return;
+    deny(unreachableText(`${p.kind || 'network'}: ${p.reason || 'no route'}; ` +
+      `down since ${p.since}`), { tool, network: true });
+  } catch (err) {
+    logFailure('networkCheck', err);   // fail-open, logged
+  }
+}
+
 // ------------------------------------------------------------------- misc
 function asList(v) {
   if (v === null || v === undefined) return [];
@@ -231,11 +300,34 @@ function readToken() {
 const GITLAB_HOST = process.env.ONELOOP_GITLAB_HOST || 'gitlab.arbisoft.com';
 const GITLAB_PROJECT = process.env.ONELOOP_GITLAB_PROJECT || 'arbisoft/erp';
 
-/** Read-only GitLab API GET. Resolves to parsed JSON, or null on any failure. */
-function gitlabGet(apiPath) {
+/**
+ * Read-only GitLab API GET, CLASSIFIED.
+ *
+ * Resolves to { ok, data, status, kind, message } and never rejects. `kind`:
+ *   ok        200 with parseable JSON
+ *   no_token  no PAT available to the guard at all
+ *   network   never reached the server (DNS/refused/reset/unreachable) -- VPN
+ *   timeout   reached nothing within the deadline -- also a partition
+ *   auth      401/403: the server ANSWERED; the token is the problem
+ *   not_found 404: reachable, the thing does not exist
+ *   server    5xx: GitLab is up but not serving
+ *   http      any other non-200
+ *   parse     200 with a body we could not parse
+ * The distinction is the whole point: a partition and a bad token demand
+ * opposite instructions to the agent.
+ */
+function gitlabGetResult(apiPath) {
   return new Promise((resolve) => {
     const tok = readToken();
-    if (!tok) return resolve(null);
+    if (!tok) {
+      return resolve({ ok: false, data: null, status: null, kind: 'no_token',
+        message: 'no GITLAB_READ_TOKEN / GITLAB_TOKEN available to the guard' });
+    }
+    const done = (r) => {
+      if (!r.ok) logFailure('gitlabGet', new Error(r.kind + ': ' + r.message + ' for ' + apiPath));
+      resolve(r);
+    };
+    let settled = false;
     const req = https.request({
       host: GITLAB_HOST,
       path: '/api/v4/' + apiPath,
@@ -246,34 +338,90 @@ function gitlabGet(apiPath) {
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => {
-        if (res.statusCode !== 200) {
-          logFailure('gitlabGet', new Error('HTTP ' + res.statusCode + ' for ' + apiPath));
-          return resolve(null);
+        if (settled) return;
+        settled = true;
+        const code = res.statusCode;
+        if (code === 401 || code === 403) {
+          return done({ ok: false, data: null, status: code, kind: 'auth',
+            message: 'HTTP ' + code + ' -- the guard\'s read token was rejected' });
         }
-        try { resolve(JSON.parse(body)); }
-        catch (err) { logFailure('gitlabGet-parse', err); resolve(null); }
+        if (code === 404) {
+          return done({ ok: false, data: null, status: code, kind: 'not_found',
+            message: 'HTTP 404 -- no such resource' });
+        }
+        if (code >= 500) {
+          return done({ ok: false, data: null, status: code, kind: 'server',
+            message: 'HTTP ' + code + ' -- GitLab answered but is not serving' });
+        }
+        if (code !== 200) {
+          return done({ ok: false, data: null, status: code, kind: 'http',
+            message: 'HTTP ' + code });
+        }
+        try {
+          return done({ ok: true, data: JSON.parse(body), status: 200, kind: 'ok', message: '' });
+        } catch (err) {
+          return done({ ok: false, data: null, status: 200, kind: 'parse',
+            message: 'unparseable JSON body' });
+        }
       });
     });
-    req.on('timeout', () => { req.destroy(new Error('timeout')); });
-    req.on('error', (err) => { logFailure('gitlabGet', err); resolve(null); });
+    req.on('timeout', () => { req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })); });
+    // A request-level error means we never got an answer at all: ENOTFOUND /
+    // ECONNREFUSED / EHOSTUNREACH / ECONNRESET when the tunnel is gone, and
+    // ETIMEDOUT when it is half-open. Anything unrecognised is treated the same
+    // way -- "we could not reach GitLab" is the safe reading, and the raw code
+    // is carried in the message so the deny still names the real cause.
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      const code = err && err.code ? String(err.code) : '';
+      const kind = code === 'ETIMEDOUT' || /timeout/i.test(String(err && err.message))
+        ? 'timeout' : 'network';
+      done({ ok: false, data: null, status: null, kind,
+        message: (code || 'network error') + (err && err.message ? ': ' + err.message : '') });
+    });
     req.end();
   });
 }
 
+/**
+ * Read-only GitLab API GET. Resolves to parsed JSON, or null on any failure.
+ * UNCHANGED CONTRACT -- callers that only care "did it work" keep working;
+ * callers that need to explain WHY use gitlabGetResult().
+ */
+async function gitlabGet(apiPath) {
+  const r = await gitlabGetResult(apiPath);
+  return r.ok ? r.data : null;
+}
+
+/**
+ * Current label set of an issue, CLASSIFIED: { labels: Set|null, kind, message }.
+ * `labels === null` always means unverifiable -- callers must fail closed.
+ */
+async function issueLabelsResult(iid) {
+  if (!iid) {
+    return { labels: null, kind: 'no_iid', message: 'no issue_iid to verify against' };
+  }
+  const r = await gitlabGetResult(
+    'projects/' + encodeURIComponent(GITLAB_PROJECT) + '/issues/' + iid);
+  if (!r.ok) return { labels: null, kind: r.kind, message: r.message };
+  if (!r.data || !Array.isArray(r.data.labels)) {
+    return { labels: null, kind: 'parse', message: 'issue payload carried no labels array' };
+  }
+  return { labels: new Set(r.data.labels.map(String)), kind: 'ok', message: '' };
+}
+
 /** Current label set of an issue in arbisoft/erp, as a Set. null = unverifiable. */
 async function issueLabels(iid) {
-  if (!iid) return null;
-  const data = await gitlabGet(
-    'projects/' + encodeURIComponent(GITLAB_PROJECT) + '/issues/' + iid);
-  if (!data || !Array.isArray(data.labels)) return null;
-  return new Set(data.labels.map(String));
+  return (await issueLabelsResult(iid)).labels;
 }
 
 module.exports = {
-  ONELOOP, STATE, DB, PAUSE,
+  ONELOOP, STATE, DB, PAUSE, NETWORK_PAUSE,
   role, canonicalRole, bailIfNotOneloop,
   readInput, emit, feed, dbQueryOne, deny, allow,
   pauseCheck, isSideEffect, SIDE_EFFECT_PREFIXES,
-  asList, gitlabGet, issueLabels, logFailure,
+  networkPause, networkCheck, unreachableText,
+  asList, gitlabGet, gitlabGetResult, issueLabels, issueLabelsResult, logFailure,
   GITLAB_HOST, GITLAB_PROJECT,
 };

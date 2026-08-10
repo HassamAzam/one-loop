@@ -1,7 +1,7 @@
 // dashboard/server.ts — One Loop local monitor (plan Section 5.2).
 //
-// Plain node:http + better-sqlite3, no framework. Serves dashboard/index.html
-// and /api/state (JSON snapshot the page polls every 5 s), and runs the
+// Plain node:http + better-sqlite3, no framework. Serves dashboard/index.html,
+// the read APIs the page polls, the POST control endpoints, and runs the
 // blocker sweep (dashboard/blockers.ts) every 60 s in-process.
 //
 //   npx tsx dashboard/server.ts                     -> http://127.0.0.1:5050
@@ -11,13 +11,31 @@
 // When bound non-locally, set BASIC_AUTH_USER + BASIC_AUTH_PASS in the
 // environment (or .env) to require HTTP Basic auth. Prefer a Tailscale-only
 // interface over 0.0.0.0 — see dashboard/README.md.
+//
+// Routes:
+//   GET  /                 the page
+//   GET  /api/state        full JSON snapshot (5 s poll)
+//   GET  /api/context      per-session context-window readings only
+//   GET  /api/events       filtered event tail (?limit=&loop=&ticket=&event=)
+//   GET  /api/controls     control-plane state + the CSRF token
+//   POST /api/control/<action>   pause|resume|drain|undrain|dry_run_on|
+//                                dry_run_off|clear_context|reset_all
+//
+// The POST surface is refused outright when the bind is non-local and Basic
+// auth is unset, and every accepted action requires the per-process token from
+// an authorized GET (see dashboard/controls.ts).
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { rows, row, ROOT, DB_PATH, loadEnv, readJson, parseTs } from './db';
-import { startBlockerLoop } from './blockers';
+import { startBlockerLoop, networkState } from './blockers';
+import {
+  ControlError, contextWindow as modelWindow, controlState, controlToken,
+  controlsAvailability, dispatchControl, liveContexts, modelWindowTable,
+  verifyControlToken, type LiveContext,
+} from './controls';
 
 loadEnv();
 
@@ -67,11 +85,18 @@ const AUTH_USER = process.env.BASIC_AUTH_USER;
 const AUTH_PASS = process.env.BASIC_AUTH_PASS;
 const AUTH_ON = Boolean(AUTH_USER && AUTH_PASS);
 
-if (!LOCAL_HOSTS.has(HOST) && !AUTH_ON) {
+const IS_LOCAL = LOCAL_HOSTS.has(HOST);
+
+if (!IS_LOCAL && !AUTH_ON) {
   console.warn(
     '[dashboard] WARNING: binding to a non-local address WITHOUT BASIC_AUTH_USER/BASIC_AUTH_PASS.\n' +
-    '[dashboard] Only do this on a Tailscale-only interface. See dashboard/README.md.');
+    '[dashboard] Only do this on a Tailscale-only interface. See dashboard/README.md.\n' +
+    '[dashboard] Control endpoints (pause / drain / clear context / DRY_RUN) are DISABLED.');
 }
+
+/** Whether the POST control surface is offered at all. Decided once, at bind
+ *  time, from the same two facts the warning above is about. */
+const CONTROLS = controlsAvailability({ local: IS_LOCAL, authOn: AUTH_ON });
 
 const sha = (s: string) => crypto.createHash('sha256').update(s, 'utf8').digest();
 const safeEq = (a: string, b: string) => crypto.timingSafeEqual(sha(a), sha(b)); // equal-length via hash
@@ -109,7 +134,83 @@ interface SessionRow {
   cache_read_tokens: number; cache_creation_tokens: number; cost_usd: number;
 }
 
-function runningSessions() {
+/**
+ * Attach the live context-window reading to a session row.
+ *
+ * The `sessions` token columns are cumulative totals written when the session
+ * ENDS — useful for spend, useless for "how full is the context right now".
+ * The context figure comes from the newest request in the session's JSONL tee:
+ * input + cache_read + cache_creation. Cache reads count: they are the prompt
+ * prefix being replayed, which occupies the window even though it bills at
+ * ~0.1x. When no sample exists yet (session just started, or logs pruned), the
+ * fields are null and the UI says "no sample yet" rather than showing a zero.
+ */
+function decorate(s: ReturnType<typeof baseSession>, ctx: LiveContext | undefined) {
+  const model = ctx?.model || s.model || null;
+  const w = modelWindow(model);
+  const used = ctx ? ctx.context_tokens : null;
+  return {
+    ...s,
+    model: model || '(unknown)',
+    context_tokens: used,
+    context_input: ctx ? ctx.input_tokens : null,
+    context_cache_read: ctx ? ctx.cache_read_tokens : null,
+    context_cache_write: ctx ? ctx.cache_creation_tokens : null,
+    context_max: w.max,
+    context_exact: w.exact,
+    context_pct: used === null ? null : Math.round((1000 * used) / w.max) / 10,
+    context_delta: ctx ? ctx.delta_tokens : null,
+    context_requests: ctx ? ctx.sampled_requests : 0,
+    context_sampled_at: ctx ? ctx.sampled_at : null,
+    context_source: ctx ? ctx.source : null,
+  };
+}
+
+function baseSession(s: SessionRow, currentTool: string | null, toolCalls: number, running: boolean) {
+  return {
+    session_id: s.session_id,
+    loop: s.loop,
+    agent: s.agent || (s.kind ? `${s.loop}:${s.kind}` : s.loop),
+    kind: s.kind,
+    ticket: s.ticket,
+    model: s.model,
+    started_at: s.started_at,
+    running,
+    turns: s.turns || toolCalls,       // live turn count; event-derived fallback
+    current_tool: currentTool,
+    input_tokens: s.input_tokens || 0,
+    output_tokens: s.output_tokens || 0,
+    cache_read_tokens: s.cache_read_tokens || 0,
+    cache_creation_tokens: s.cache_creation_tokens || 0,
+    cost_usd: +(s.cost_usd || 0).toFixed(4),
+  };
+}
+
+function sessionDetails(s: SessionRow, running: boolean) {
+  const currentTool = row<{ tool: string }>(
+    `SELECT tool FROM events WHERE session_id = ? AND tool IS NOT NULL
+     ORDER BY id DESC LIMIT 1`, s.session_id)?.tool ?? null;
+  const toolCalls = row<{ n: number }>(
+    `SELECT COUNT(*) n FROM events WHERE session_id = ? AND event = 'post_tool'`,
+    s.session_id)?.n ?? 0;
+  return baseSession(s, currentTool, toolCalls, running);
+}
+
+/** Sessions that have ENDED recently — the "recent" half of the context pane,
+ *  so a run that just finished (or died) is still inspectable for a while. */
+function recentSessions(ctxs: Map<string, LiveContext>, limit = 12) {
+  const sess = rows<SessionRow & { ended_at: string; subtype: string | null }>(`
+    SELECT session_id, loop, agent, kind, ticket, model, started_at, ended_at, subtype, turns,
+           input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd
+    FROM sessions WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT ?`, limit);
+  return sess.map((s) => ({
+    ...decorate(sessionDetails(s, false), ctxs.get(s.session_id)),
+    ended_at: s.ended_at,
+    subtype: s.subtype,
+  }));
+}
+
+function runningSessions(ctxs: Map<string, LiveContext>) {
   // Primary source: the sessions table the supervisor updates live.
   const sess = rows<SessionRow>(`
     SELECT session_id, loop, agent, kind, ticket, model, started_at, turns,
@@ -132,29 +233,8 @@ function runningSessions() {
       cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: 0,
     } as SessionRow));
 
-  return [...sess, ...derived].map((s) => {
-    const currentTool = row<{ tool: string }>(
-      `SELECT tool FROM events WHERE session_id = ? AND tool IS NOT NULL
-       ORDER BY id DESC LIMIT 1`, s.session_id)?.tool ?? null;
-    const toolCalls = row<{ n: number }>(
-      `SELECT COUNT(*) n FROM events WHERE session_id = ? AND event = 'post_tool'`,
-      s.session_id)?.n ?? 0;
-    return {
-      session_id: s.session_id,
-      loop: s.loop,
-      agent: s.agent || (s.kind ? `${s.loop}:${s.kind}` : s.loop),
-      ticket: s.ticket,
-      model: s.model || '(unknown)',
-      started_at: s.started_at,
-      turns: s.turns || toolCalls,       // live turn count; event-derived fallback
-      current_tool: currentTool,
-      input_tokens: s.input_tokens || 0,
-      output_tokens: s.output_tokens || 0,
-      cache_read_tokens: s.cache_read_tokens || 0,
-      cache_creation_tokens: s.cache_creation_tokens || 0,
-      cost_usd: +(s.cost_usd || 0).toFixed(4),
-    };
-  });
+  return [...sess, ...derived]
+    .map((s) => decorate(sessionDetails(s, true), ctxs.get(s.session_id)));
 }
 
 // ---------------------------------------------------------------------------
@@ -428,18 +508,32 @@ function state() {
     drains = fs.readdirSync(path.join(ROOT, 'state')).filter((f) => f.startsWith('DRAIN-'));
   } catch { /* state/ missing — empty */ }
 
+  // One tee scan per snapshot, shared by the running and recent panes.
+  const ctxs = liveContexts();
+
   return {
     generated_at: new Date().toISOString(),
     db_path: DB_PATH,
     paused: fs.existsSync(path.join(ROOT, 'state', 'PAUSE')),
+    dry_run: fs.existsSync(path.join(ROOT, 'state', 'DRY_RUN')),
+    // GitLab reachability, read from the state/PAUSE-NETWORK park the
+    // supervisor's circuit breaker writes. ALWAYS an object — the page
+    // distinguishes "circuit: ok" from a missing key, and a missing key must
+    // never be rendered as healthy.
+    network: networkState(),
     drains,
     heartbeats,
     board,
-    sessions: runningSessions(),
+    sessions: runningSessions(ctxs),
+    sessions_recent: recentSessions(ctxs),
     usage: usage(),
     gates,
     events,
     blockers,
+    // Control-plane state + the token the page needs to POST anything. Both
+    // ride on this authorized GET; a cross-site request can read neither.
+    control: { ...controlState(CONTROLS), token: CONTROLS.enabled ? controlToken() : null },
+    model_windows: modelWindowTable(),
   };
 }
 
@@ -448,18 +542,160 @@ function state() {
 // ---------------------------------------------------------------------------
 
 const INDEX_PATH = path.join(ROOT, 'dashboard', 'index.html');
+const MAX_BODY = 64 * 1024;
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    let over = false;
+    req.on('data', (c: Buffer) => {
+      if (over) return;
+      size += c.length;
+      // Drain rather than destroy: killing the socket mid-upload gives the
+      // client a connection reset instead of a readable 413.
+      if (size > MAX_BODY) { over = true; chunks.length = 0; return; }
+      chunks.push(c);
+    });
+    req.on('end', () => (over
+      ? reject(new ControlError('request body too large', 413))
+      : resolve(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Shape checks that run BEFORE the body is parsed, so a cross-site form post is
+ * refused as such rather than as malformed JSON:
+ *   1. controls must be enabled at all (local bind, or Basic auth set);
+ *   2. content-type must be JSON — a cross-site <form> cannot send that;
+ *   3. Origin, when present, must match Host — blocks cross-site fetch.
+ * Basic auth, when configured, has already been applied to every request; the
+ * per-process token is checked in handleControlPost once the body is available.
+ */
+function assertRequestShape(req: http.IncomingMessage): void {
+  if (!CONTROLS.enabled) throw new ControlError(CONTROLS.reason, 403);
+
+  const ctype = String(req.headers['content-type'] || '');
+  if (!ctype.toLowerCase().startsWith('application/json')) {
+    throw new ControlError('control requests must be content-type: application/json', 415);
+  }
+
+  // An Origin we cannot parse is refused outright rather than compared. The
+  // previous sentinel-string form fell through to the comparison below, which
+  // happened to refuse too -- except when Host was itself absent, where two
+  // empty strings would have matched and let the request through.
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin && origin !== 'null') {
+    let originHost: string | null = null;
+    try { originHost = new URL(origin).host; } catch { originHost = null; }
+    if (originHost === null || originHost !== String(req.headers.host || '')) {
+      throw new ControlError('cross-origin control request refused', 403);
+    }
+  }
+}
+
+async function handleControlPost(
+  req: http.IncomingMessage, res: http.ServerResponse, action: string,
+): Promise<void> {
+  assertRequestShape(req);
+
+  let body: Record<string, unknown> = {};
+  const raw = await readBody(req);
+  if (raw.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new ControlError('body must be a JSON object', 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch (e) {
+      if (e instanceof ControlError) throw e;
+      throw new ControlError('body is not valid JSON', 400);
+    }
+  }
+  // The per-process token, obtainable only from an authorized GET.
+  const token = req.headers['x-oneloop-control'] ?? body.token;
+  if (!verifyControlToken(token)) {
+    throw new ControlError('missing or stale control token — reload the dashboard', 403);
+  }
+
+  sendJson(res, 200, dispatchControl(action, body));
+}
 
 const server = http.createServer((req, res) => {
+  const fail = (err: unknown): void => {
+    if (err instanceof ControlError) return sendJson(res, err.status, { ok: false, error: err.message });
+    const e = err as { stack?: string };
+    res.writeHead(500, { 'content-type': 'text/plain' });
+    res.end(String(e?.stack || err));
+  };
+
   try {
     if (!authorized(req)) {
       res.writeHead(401, { 'www-authenticate': 'Basic realm="one-loop monitor"' });
       return res.end('auth required');
     }
-    const url = (req.url || '/').split('?')[0];
-    if (url === '/api/state') {
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      return res.end(JSON.stringify(state()));
+    const [url, qs] = (req.url || '/').split('?');
+    const q = new URLSearchParams(qs || '');
+
+    // ---- control plane (POST only) ----
+    if (url.startsWith('/api/control/')) {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST', 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: 'control endpoints are POST only' }));
+      }
+      handleControlPost(req, res, url.slice('/api/control/'.length)).catch(fail);
+      return;
     }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { allow: 'GET' });
+      return res.end('method not allowed');
+    }
+
+    if (url === '/api/state') return sendJson(res, 200, state());
+
+    if (url === '/api/controls') {
+      return sendJson(res, 200, {
+        generated_at: new Date().toISOString(),
+        ...controlState(CONTROLS),
+        token: CONTROLS.enabled ? controlToken() : null,
+      });
+    }
+
+    // Context readings on their own — cheap enough to poll faster than
+    // /api/state when watching an agent approach its window.
+    if (url === '/api/context') {
+      const ctxs = liveContexts();
+      return sendJson(res, 200, {
+        generated_at: new Date().toISOString(),
+        sessions: runningSessions(ctxs),
+        recent: recentSessions(ctxs),
+        model_windows: modelWindowTable(),
+      });
+    }
+
+    // Filtered event tail — the Events tab narrows without refetching /api/state.
+    if (url === '/api/events') {
+      const limit = Math.min(500, Math.max(1, Number(q.get('limit')) || 100));
+      const where: string[] = [];
+      const args: unknown[] = [];
+      for (const [col, val] of [['loop', q.get('loop')], ['event', q.get('event')]] as const) {
+        if (val) { where.push(`${col} = ?`); args.push(val); }
+      }
+      if (q.get('ticket')) { where.push('ticket = ?'); args.push(Number(q.get('ticket'))); }
+      const sql = `SELECT ts, loop, session_id, ticket, event, tool, detail FROM events
+                   ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+                   ORDER BY id DESC LIMIT ?`;
+      return sendJson(res, 200, { events: rows(sql, ...args, limit) });
+    }
+
     if (url === '/healthz') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       return res.end('ok');
@@ -470,9 +706,8 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(404);
     res.end('not found');
-  } catch (err: any) {
-    res.writeHead(500, { 'content-type': 'text/plain' });
-    res.end(String(err?.stack || err));
+  } catch (err) {
+    fail(err);
   }
 });
 
@@ -487,7 +722,19 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 server.listen(PORT, HOST, () => {
   console.log(`one-loop monitor on http://${HOST}:${PORT} (db: ${DB_PATH})`);
   if (AUTH_ON) console.log('[dashboard] basic auth: ON');
+  console.log(`[dashboard] controls: ${CONTROLS.enabled ? 'ON' : 'OFF'} (${CONTROLS.reason})`);
+  if (fs.existsSync(path.join(ROOT, 'state', 'DRY_RUN'))) {
+    console.log('[dashboard] DRY_RUN is ON — no GitLab writes will leave this machine');
+  }
 });
 
 // Blocker detection: every minute, off the same SQLite data. Never fatal.
-startBlockerLoop(60_000);
+//
+// DASH_BLOCKERS=off skips it. Two sweepers race the alerts dedup table and can
+// double-post to Slack (dashboard/README.md), so a second dashboard instance —
+// a spare port for testing, or a read-only viewer — must run with it off.
+if (String(process.env.DASH_BLOCKERS || '').toLowerCase() === 'off') {
+  console.log('[dashboard] blocker sweep: OFF (DASH_BLOCKERS=off)');
+} else {
+  startBlockerLoop(60_000);
+}

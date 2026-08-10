@@ -7,6 +7,7 @@
  * GITLAB_TOKEN. Never write a token anywhere — env only.
  */
 import { GITLAB_HOST, GITLAB_PROJECT, envOr } from '../config.js';
+import { isReachable, isRetriable, noteApiFailure, noteApiResponse } from './reachability.js';
 
 const PROJECT = encodeURIComponent(GITLAB_PROJECT);
 
@@ -16,15 +17,53 @@ function token(): string {
   return t;
 }
 
+const RETRY_BACKOFF_MS = 750;
+const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
+
+/**
+ * Two tries, one short backoff — enough to ride out a reset connection or a
+ * single 5xx, and no more. Two rules keep this from becoming the retry storm
+ * that made the last VPN drop expensive:
+ *   1. Never retry into a KNOWN-degraded circuit. If the breaker is already
+ *      open the answer is not going to change in 750ms; fail immediately so the
+ *      caller can give up cheaply (src/lib/reachability.ts).
+ *   2. Never retry a TIMEOUT. A call that already spent its full 20s budget
+ *      will just spend it again — that is 40s of a 60s tick for nothing.
+ * Every outcome feeds the breaker, so real traffic (not only the synthetic
+ * probe) is what trips and clears it.
+ */
+async function glFetch(url: URL): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0 && !isReachable()) break;
+    try {
+      const res = await fetch(url, {
+        headers: { 'PRIVATE-TOKEN': token() },
+        signal: AbortSignal.timeout(20_000),
+      });
+      noteApiResponse(res.status);
+      if (res.status >= 500 && attempt === 0) {
+        lastErr = new Error(`GitLab ${res.status} on ${url.pathname}`);
+        await sleep(RETRY_BACKOFF_MS);
+        continue;
+      }
+      return res;
+    } catch (e) {
+      noteApiFailure(e);
+      lastErr = e;
+      if (!isRetriable(e)) break;
+      await sleep(RETRY_BACKOFF_MS);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
 async function gl<T>(path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
   const url = new URL(`${GITLAB_HOST}/projects/${PROJECT}${path}`);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined) url.searchParams.set(k, String(v));
   }
-  const res = await fetch(url, {
-    headers: { 'PRIVATE-TOKEN': token() },
-    signal: AbortSignal.timeout(20_000),
-  });
+  const res = await glFetch(url);
   if (res.status === 404) throw new GitlabNotFound(url.pathname);
   if (!res.ok) throw new Error(`GitLab ${res.status} on ${url.pathname}`);
   return (await res.json()) as T;

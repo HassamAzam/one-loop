@@ -13,7 +13,11 @@
  *      add_labels/remove_labels, only a full-replacement labels array, so the
  *      guard diffs the proposed array against the ticket's CURRENT labels
  *      (read-only API fetch via the GITLAB_READ_TOKEN PAT) and denies when it
- *      cannot verify.
+ *      cannot verify. It fails CLOSED on every failure -- a guessed label diff
+ *      would corrupt the board -- but the deny message names the actual cause,
+ *      because "the VPN is down, stop" and "your token is wrong, escalate" and
+ *      "that iid does not exist, fix it" are three different instructions and
+ *      one generic "retry once" reply teaches the agent to spin.
  *   3. Role scoping -- each loop only performs its transitions; the human-only
  *      transitions appear in no role's list (structurally impossible).
  *
@@ -81,6 +85,8 @@ async function main() {
   const ti = data.tool_input || {};
   const r = C.canonicalRole(C.role());
   C.pauseCheck(tool);
+  // Circuit breaker already open: refuse before spending 8s discovering it.
+  C.networkCheck(tool);
 
   // ---- label CRUD is never an agent action --------------------------------
   if (['mcp__gitlab__create_label', 'mcp__gitlab__update_label',
@@ -125,12 +131,41 @@ async function main() {
   }
 
   const iid = ti.issue_iid || process.env.ONELOOP_TICKET_IID;
-  const current = await C.issueLabels(iid);
+  const verified = await C.issueLabelsResult(iid);
+  const current = verified.labels;
   if (current === null) {
+    // Fail closed in every branch -- only the instruction differs.
+    const why = verified.message ? ` (${verified.message})` : '';
+    if (verified.kind === 'network' || verified.kind === 'timeout' ||
+        verified.kind === 'server') {
+      C.deny('Cannot verify this label change, and the reason is not this ticket: ' +
+        C.unreachableText(verified.kind + why) +
+        ' The guard never guesses a label diff, so the swap is denied.',
+        { tool, network: true, kind: verified.kind });
+    }
+    if (verified.kind === 'auth') {
+      C.deny('Cannot verify this label change: the guard\'s read token was rejected ' +
+        `by GitLab${why}. GitLab is reachable -- this is a CREDENTIAL problem the ` +
+        'agent cannot fix, and retrying will fail identically. Stop, end your turn, ' +
+        'and report that GITLAB_READ_TOKEN needs a human to rotate or re-scope it.',
+        { tool, kind: verified.kind });
+    }
+    if (verified.kind === 'not_found') {
+      C.deny(`Cannot verify this label change: GitLab has no issue #${iid} in ` +
+        `${C.GITLAB_PROJECT}${why}. GitLab is reachable, so this is a WRONG IID, not ` +
+        'an outage. Re-read the ticket you were given, set issue_iid to it, and try ' +
+        'once more; if the iid is right, stop and report the mismatch.',
+        { tool, kind: verified.kind });
+    }
+    if (verified.kind === 'no_iid') {
+      C.deny('Cannot verify this label change: no issue_iid was supplied and the ' +
+        'guard needs the ticket\'s current labels to diff against. Pass issue_iid ' +
+        'explicitly on update_issue and retry.', { tool, kind: verified.kind });
+    }
     C.deny('Cannot verify this label change: the guard needs the ticket\'s current ' +
-      'labels to diff against (issue_iid missing, or the GITLAB_READ_TOKEN ' +
-      'fetch failed). Ensure issue_iid is set and retry once; then escalate.',
-      { tool });
+      `labels to diff against and could not read them${why}. Retry once; if it ` +
+      'fails again, stop and escalate rather than guessing the diff.',
+      { tool, kind: verified.kind });
   }
 
   const proposed = new Set(C.asList(ti.labels));

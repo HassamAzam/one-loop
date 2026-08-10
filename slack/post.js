@@ -3,11 +3,15 @@
 // blockers, approver) — loop agents never call Slack and never hold tokens.
 //
 // Exports:
-//   slackCall(persona, method, payload)   raw Web API call under a persona token
+//   slackCall(persona, method, payload, opts)  raw Web API call under a persona token
 //   postStatus(loop, ticket, text)        ONE edited status root per ticket in #oneloop-feed
 //   postThread(persona, channelKey, ticket, text)  threaded event under the ticket root
+//   postChannel(persona, channelKeyOrId, text, opts)  generic post (top-level or in a thread)
 //   postAlert(text, mentions)             alert line in #oneloop-alerts (monitor persona)
 //   channelId(key)                        resolve feed|design|approvals|alerts|management
+//   resolveChannel(keyOrId)               channelId() for a known key, pass-through for a raw id
+//   botIdentity(persona)                  cached auth.test -> { user_id, bot_id } (null if no token)
+//   botIdentities()                       every persona we hold a token for, deduped
 //
 // Channel ids come from config/slack-channels.json; the plan-era env names
 // (ONELOOP_FEED_CHANNEL, ...) override when set. Thread anchors persist in the
@@ -71,6 +75,16 @@ function channelId(key) {
   return id;
 }
 
+// Accept either a One Loop channel KEY ('feed') or an already-resolved Slack
+// id ('C0…'/'G0…'/'D0…'). Callers that carry an id from an inbound event (the
+// listener acking a command in the channel it arrived on) have no key to use.
+function resolveChannel(keyOrId) {
+  const v = String(keyOrId || '');
+  if (v in CHANNEL_ENV) return channelId(v);
+  if (/^[CGD][A-Z0-9]{5,}$/i.test(v)) return v;
+  throw new Error(`"${v}" is neither a channel key (${Object.keys(CHANNEL_ENV).join('|')}) nor a Slack channel id`);
+}
+
 // ---- raw Web API call ----------------------------------------------------
 // Form-encoded on purpose: read methods (reactions.get, conversations.*) do
 // not accept JSON bodies, while write methods accept both — form encoding
@@ -84,7 +98,16 @@ function formEncode(payload) {
   return params.toString();
 }
 
-async function slackCall(persona, method, payload, attempt = 0) {
+// opts: { retries = 2 } — the 429 sleep is a real blocking wait, so pollers
+// that must stay responsive (slack/listener.ts) pass retries: 0 and handle the
+// 'ratelimited' error themselves with their own per-channel backoff. A legacy
+// numeric 4th argument is still read as the internal attempt counter.
+// Thrown errors carry .slackError (the raw Slack code) so callers can branch on
+// 'ratelimited' / 'not_in_channel' without matching on message text.
+async function slackCall(persona, method, payload, opts = {}) {
+  const o = typeof opts === 'number' ? { _attempt: opts } : (opts || {});
+  const retries = o.retries === undefined ? 2 : o.retries;
+  const attempt = o._attempt || 0;
   const res = await fetch(`https://slack.com/api/${method}`, {
     method: 'POST',
     headers: {
@@ -93,14 +116,48 @@ async function slackCall(persona, method, payload, attempt = 0) {
     },
     body: formEncode(payload),
   });
-  if (res.status === 429 && attempt < 2) {              // honor Retry-After, max twice
+  if (res.status === 429 && attempt < retries) {        // honor Retry-After
     const wait = (parseInt(res.headers.get('retry-after'), 10) || 5) * 1000;
     await new Promise((r) => setTimeout(r, wait));
-    return slackCall(persona, method, payload, attempt + 1);
+    return slackCall(persona, method, payload, { retries, _attempt: attempt + 1 });
   }
   const data = await res.json();
-  if (!data.ok) throw new Error(`slack ${method} (${persona}): ${data.error}`);
+  if (!data.ok) {
+    const err = new Error(`slack ${method} (${persona}): ${data.error}`);
+    err.slackError = data.error;
+    err.retryAfter = parseInt(res.headers.get('retry-after'), 10) || undefined;
+    throw err;
+  }
   return data;
+}
+
+// ---- bot identity --------------------------------------------------------
+// Who are we, per persona? Needed to tell OUR OWN messages apart from anybody
+// else's bot traffic — the listener only honours a handoff marker when the
+// message was authored by one of these identities. Cached for process life:
+// a bot's user_id/bot_id never changes, and auth.test is rate-limited.
+const CANONICAL_PERSONAS = ['pm', 'designer', 'dev', 'review', 'qa', 'automation', 'monitor'];
+const _identities = new Map();
+async function botIdentity(persona) {
+  if (_identities.has(persona)) return _identities.get(persona);
+  let ident = null;
+  try {
+    const r = await slackCall(persona, 'auth.test', {}, { retries: 0 });
+    ident = { user_id: r.user_id || null, bot_id: r.bot_id || null };
+  } catch (_) {
+    ident = null;                       // no token, bad token, or Slack unreachable
+  }
+  _identities.set(persona, ident);
+  return ident;
+}
+/** Identities for every persona we actually hold a token for. */
+async function botIdentities() {
+  const out = [];
+  for (const p of CANONICAL_PERSONAS) {
+    const ident = await botIdentity(p);
+    if (ident && (ident.user_id || ident.bot_id)) out.push({ persona: p, ...ident });
+  }
+  return out;
 }
 
 // ---- per-ticket status root in #oneloop-feed -----------------------------
@@ -141,6 +198,23 @@ async function postThread(persona, channelKey, ticket, text) {
   });
 }
 
+// Generic post. postStatus/postThread are both TICKET-shaped (they key off a
+// GitLab iid); this is the escape hatch for messages that have no ticket — the
+// hourly per-loop liveness summary, and the listener's threaded ack of a human
+// command in whatever channel it arrived on.
+//   opts: { thread_ts, blocks, unfurl_links = false }
+// Links are not unfurled by default: these are status lines, and an unfurled
+// GitLab preview under every one of them makes the channel unreadable.
+async function postChannel(persona, channelKeyOrId, text, opts = {}) {
+  return slackCall(persona, 'chat.postMessage', {
+    channel: resolveChannel(channelKeyOrId),
+    text,
+    thread_ts: opts.thread_ts,
+    blocks: opts.blocks,
+    unfurl_links: opts.unfurl_links === undefined ? false : opts.unfurl_links,
+  });
+}
+
 // ---- alerts --------------------------------------------------------------
 // postAlert('devloop wedged on #8441', ['U_HASSAM']) -> #oneloop-alerts under
 // the monitor persona, mentions first. Accepts raw user ids or <@U...> forms.
@@ -155,4 +229,8 @@ async function postAlert(text, mentions = []) {
   });
 }
 
-module.exports = { slackCall, channelId, postStatus, postThread, postAlert };
+module.exports = {
+  slackCall, channelId, resolveChannel,
+  postStatus, postThread, postChannel, postAlert,
+  botIdentity, botIdentities,
+};

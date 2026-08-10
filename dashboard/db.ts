@@ -138,6 +138,30 @@ CREATE TABLE IF NOT EXISTS slack_messages (
   channel TEXT, ts TEXT, thread_ts TEXT, user TEXT, text TEXT,
   PRIMARY KEY (channel, ts)
 );
+
+CREATE TABLE IF NOT EXISTS trigger_queue (         -- Slack intake (slack/listener.ts)
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  source     TEXT NOT NULL,          -- slack_command | slack_handoff | local_handoff
+  dedupe_key TEXT NOT NULL UNIQUE,   -- 'slack:<channel>:<ts>' — the replay guard
+  action     TEXT NOT NULL,          -- run | status | pause | resume
+  loop       TEXT,                   -- canonical loop name, '*' for the fleet, or NULL
+  ticket     INTEGER,
+  actor      TEXT,                   -- Slack user id (human) or originating loop name
+  channel    TEXT,                   -- where it came from, so the ack lands in the right place
+  ts         TEXT,                   -- message ts, used as the ack's thread_ts
+  claimed_at TEXT,                   -- set when the supervisor takes the row
+  done_at    TEXT,
+  result     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trigger_pending ON trigger_queue(claimed_at, id);
+CREATE INDEX IF NOT EXISTS idx_trigger_actor   ON trigger_queue(actor, created_at);
+
+CREATE TABLE IF NOT EXISTS slack_cursors (         -- poll high-water marks (slack/listener.ts)
+  channel    TEXT PRIMARY KEY,       -- Slack channel id
+  last_ts    TEXT NOT NULL,          -- newest message ts already processed
+  updated_at TEXT NOT NULL
+);
 `);
 
 /** Parse a DB timestamp to epoch ms. SQLite's datetime('now') emits naive

@@ -4,12 +4,18 @@
  * SQLite session + cost bookkeeping, defensive scan parsing, worker context
  * (worktree/port/size for devloop), gate detection from the result text, and
  * the single-phase orchestrator run.
+ *
+ * Network: every entry point here is a no-op while the GitLab circuit breaker
+ * is open (src/lib/reachability.ts). The supervisor already gates on it, but
+ * these functions are exported and a partition can also open mid-scan — and an
+ * Agent SDK session spawned into a network black hole is the single most
+ * expensive thing this fleet can do, so the check is repeated at the door.
  */
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { feedPickup, feedStart, feedDone } from './lib/feed.js';
+import { feedPickup, feedStart, feedDone, feedFromResult } from './lib/feed.js';
 import {
   BASE_ENV, READONLY_DISALLOWED, ROOT, mcpServersFor, resolveModel, type LoopName,
 } from './config.js';
@@ -18,6 +24,7 @@ import {
 } from './lib/db.js';
 import { recordUsage, reactToRateLimit, windowUsage, quotaPause } from './lib/quota.js';
 import { issueLabels, getIssue } from './lib/gitlab.js';
+import { isReachable, state as networkState } from './lib/reachability.js';
 import { leaseWorktree } from './lib/worktrees.js';
 import type { LoopSpec, WorkItem, WorkItemCtx } from './loops/common.js';
 
@@ -219,8 +226,24 @@ export function parseWorkItems(text: string): WorkItem[] {
   return [];
 }
 
+/**
+ * Every loop's work comes from GitLab, so a scan with the circuit open is a
+ * session that can only fail. Logged once per attempt, no Slack noise: the
+ * outage was announced exactly once at the transition.
+ */
+function networkBlocked(loop: LoopName, ticket?: number): boolean {
+  if (isReachable()) return false;
+  const n = networkState();
+  logEvent({
+    loop, ticket: ticket ?? null, event: 'skipped_network',
+    detail: JSON.stringify({ circuit: n.circuit, host: n.host, since: n.since }).slice(0, 400),
+  });
+  return true;
+}
+
 /** Fresh Haiku scan session, structurally read-only. */
 export async function runScan(loop: LoopSpec): Promise<WorkItem[]> {
+  if (networkBlocked(loop.name)) return [];
   const { result, rateLimited } = await runSession({
     loop: loop.name,
     kind: 'trigger',
@@ -235,8 +258,11 @@ export async function runScan(loop: LoopSpec): Promise<WorkItem[]> {
   // now would be exactly the hammering the pause exists to prevent.
   if (rateLimited) return [];
   const items = parseWorkItems(result);
-  // Funnel label snapshots into tickets_cache (best-effort; scans found them anyway).
+  // Funnel label snapshots into tickets_cache (best-effort; scans found them
+  // anyway). Skipped entirely once the circuit opens — this loop is N calls,
+  // each of which would sit out its full timeout during a partition.
   for (const item of items) {
+    if (!isReachable()) break;
     try {
       cacheTicket(item.iid, await issueLabels(item.iid));
     } catch { /* cache is advisory */ }
@@ -276,6 +302,9 @@ function handleGateMarkers(loop: LoopName, iid: number, result: string): void {
 
 /** Fresh tier-model worker session for one work item. */
 export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
+  // Checked before the worktree lease: a lease taken for a session that cannot
+  // push, comment, or swap a label is a port and a directory held for nothing.
+  if (networkBlocked(loop.name, item.iid)) return;
   const runId = newRunId();
   const ctx: WorkItemCtx = { item, runId };
 
@@ -327,8 +356,23 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
 
   handleGateMarkers(loop.name, item.iid, result);
   await feedDone(loop.name, item.iid, result);
+  // BLOCKED: / HANDOFF: markers from the worker's own final message (contract in
+  // src/loops/common.ts). A handoff is only ever an ACCELERATOR — it queues a
+  // trigger the supervisor may refuse, and the receiving loop's next scan would
+  // find the same work regardless. Advisory: never fail the iteration over it.
+  try {
+    await feedFromResult(loop.name, item.iid, result);
+  } catch (e) {
+    logEvent({
+      loop: loop.name, ticket: item.iid,
+      event: 'feed_marker_error', detail: String(e).slice(0, 200),
+    });
+  }
 
-  // Refresh the board mirror after the worker (labels may have swapped).
+  // Refresh the board mirror after the worker (labels may have swapped). The
+  // network can have dropped DURING the session, so re-check before spending a
+  // timeout on it; the next scan repairs the mirror from GitLab truth anyway.
+  if (!isReachable()) return;
   try {
     cacheTicket(item.iid, await issueLabels(item.iid));
   } catch { /* advisory */ }
@@ -354,6 +398,7 @@ async function tryPostToManagement(text: string): Promise<boolean> {
 
 /** Single-phase, structurally read-only Opus monitor run. */
 export async function runOrchestrator(loop: LoopSpec): Promise<void> {
+  if (networkBlocked('orchestrator')) return;
   const digest = {
     heartbeats: db.prepare('SELECT * FROM heartbeats').all(),
     board: db.prepare('SELECT ticket, labels, updated_at FROM tickets_cache').all(),
@@ -363,6 +408,14 @@ export async function runOrchestrator(loop: LoopSpec): Promise<void> {
     // 5h/7d windows with Hassam's own Claude Code work.
     quota: windowUsage(),
     quota_pause: quotaPause(),
+    // So a report written just after an outage explains the hole in the day
+    // instead of reading it as six loops that mysteriously stopped working.
+    network: networkState(),
+    network_events_24h: db.prepare(
+      `SELECT event, ts, detail FROM events
+       WHERE event IN ('network_degraded','network_recovered')
+         AND ts > datetime('now','-1 day') ORDER BY ts`,
+    ).all(),
     moved_24h: db.prepare(
       `SELECT ticket, detail, ts FROM events
        WHERE event='label_swap' AND ts > datetime('now','-1 day') ORDER BY ts`,

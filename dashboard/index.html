@@ -1,5 +1,7 @@
 <!-- dashboard/index.html — One Loop local monitor. No CDN, no framework.
-     Served by dashboard/server.ts; polls /api/state every 5 s. -->
+     Served by dashboard/server.ts; polls /api/state every 5 s.
+     Tabs: Overview / Agents / Board / Quota / Events. The selected tab lives in
+     the URL hash so a poll never yanks you back to the default. -->
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,161 +11,715 @@
     --bg:#0d1117; --pane:#161b22; --line:#30363d; --line2:#21262d;
     --fg:#c9d1d9; --muted:#8b949e; --blue:#58a6ff; --green:#3fb950;
     --amber:#d29922; --red:#f85149; --purple:#bc8cff; --zebra:#1c2129;
+    --orange:#db6d28;
   }
   *{box-sizing:border-box}
-  body{background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;margin:16px}
-  h1{font-size:16px;margin:0 0 10px}
+  [hidden]{display:none !important}
+  /* No overflow-x:hidden here — on <body> it makes the body its own scroll
+     box, which breaks the sticky header. Sideways scroll is prevented
+     structurally instead: every wide table lives in a .tw scroller. */
+  body{background:var(--bg);color:var(--fg);margin:0;
+       font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;
+       font-variant-numeric:tabular-nums}
+  h1{font-size:15px;margin:0}
   h2{font-size:12px;color:var(--muted);margin:0 0 6px;border-bottom:1px solid var(--line2);
      padding-bottom:3px;text-transform:uppercase;letter-spacing:.06em}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px}
-  .pane{background:var(--pane);border:1px solid var(--line);border-radius:6px;padding:10px;
-        overflow:auto;max-height:46vh}
+  h3{font-size:12px;margin:0 0 8px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+  a{color:var(--blue);text-decoration:none}
+  button{font:inherit;font-size:12px;background:#21262d;color:var(--fg);
+         border:1px solid var(--line);border-radius:5px;padding:4px 10px;cursor:pointer}
+  button:hover:not(:disabled){border-color:var(--blue);color:#fff}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.danger{border-color:#5c1f1c;background:#2b1512;color:#ff9d94}
+  button.danger:hover:not(:disabled){border-color:var(--red);color:#fff;background:#3d1a16}
+  button.go{border-color:#1d4b2a;background:#10281a;color:#7ee2a0}
+  button.go:hover:not(:disabled){border-color:var(--green);color:#fff}
+  input,select{font:inherit;font-size:12px;background:#0d1117;color:var(--fg);
+               border:1px solid var(--line);border-radius:5px;padding:4px 7px}
+  input:focus,select:focus{outline:none;border-color:var(--blue)}
+  code{background:#0d1117;border:1px solid var(--line2);border-radius:3px;padding:0 4px}
+
+  /* ---------- sticky header: state you must never misread ---------- */
+  header{position:sticky;top:0;z-index:40;background:var(--bg);
+         border-bottom:1px solid var(--line);padding:10px 16px 0}
+  .hrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .spacer{flex:1 1 auto}
+  .pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;
+        padding:2px 11px;font-size:11px;font-weight:700;letter-spacing:.05em;
+        border:1px solid var(--line);white-space:nowrap}
+  .pill.live{background:#3d1216;border-color:var(--red);color:#ffb4ad}
+  .pill.dry{background:#11253d;border-color:var(--blue);color:#9ecbff}
+  .pill.run{background:#0f2417;border-color:var(--green);color:#7ee2a0}
+  .pill.paused{background:#3d1216;border-color:var(--red);color:#ffb4ad}
+  .pill.warn{background:#33280a;border-color:var(--amber);color:#e3b341}
+  .pill.off{background:#1c2129;border-color:var(--line);color:var(--muted)}
+  .blink{animation:bl 1.6s ease-in-out infinite}
+  @keyframes bl{0%,100%{opacity:1}50%{opacity:.55}}
+
+  nav{display:flex;gap:2px;margin-top:10px;flex-wrap:wrap}
+  nav button{background:none;border:1px solid transparent;border-bottom:none;
+             border-radius:6px 6px 0 0;color:var(--muted);padding:6px 14px;font-size:12px;
+             text-transform:uppercase;letter-spacing:.06em}
+  nav button[aria-selected=true]{background:var(--pane);border-color:var(--line);
+             color:var(--fg);position:relative;top:1px}
+  nav .badge{display:inline-block;background:var(--line2);border-radius:999px;
+             padding:0 6px;margin-left:6px;font-size:10px;color:var(--fg)}
+  nav .badge.hot{background:#5c1f1c;color:#ffb4ad}
+
+  main{padding:14px 16px 40px}
+  section[hidden]{display:none}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
+  .pane{background:var(--pane);border:1px solid var(--line);border-radius:6px;padding:10px}
+  .pane.scroll{overflow:auto;max-height:46vh}
   .wide{grid-column:1/-1}
+  .tw{overflow-x:auto;max-width:100%}
   table{border-collapse:collapse;width:100%}
   td,th{padding:2px 6px;text-align:left;vertical-align:middle;white-space:nowrap}
   th{color:var(--muted);font-weight:400;border-bottom:1px solid var(--line2)}
   tbody tr:nth-child(even){background:var(--zebra)}
-  .num{text-align:right;font-variant-numeric:tabular-nums}
+  .num{text-align:right}
   .green{color:var(--green)}.amber{color:var(--amber)}.red{color:var(--red)}
-  .dim{color:var(--muted,#8b97a5);font-style:italic}
   .blue{color:var(--blue)}.muted{color:var(--muted)}.purple{color:var(--purple)}
-  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:baseline}
+  .dim{color:var(--muted);font-style:italic}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
   .dot.green{background:var(--green)}.dot.amber{background:var(--amber)}.dot.red{background:var(--red)}
-  #banner{display:none;background:var(--red);color:#fff;padding:6px 10px;border-radius:6px;
-          margin-bottom:10px;font-weight:700}
   .lbl{color:var(--blue)}
   .marker{display:inline-block;background:#3d2e00;color:var(--amber);border:1px solid #5a4500;
           border-radius:9px;padding:0 6px;margin:0 2px;font-size:11px}
   .chip{display:inline-block;color:var(--muted);border:1px solid var(--line2);border-radius:9px;
         padding:0 6px;margin:0 2px;font-size:11px}
-  /* headline usage pane */
-  #usagepane{max-height:none}
-  .usagehdr{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
-  .capline{font-size:12px}
-  .barcell{width:130px}
+  .est{display:inline-block;border:1px solid #5a4500;background:#3d2e00;color:var(--amber);
+       border-radius:3px;padding:0 4px;font-size:10px;margin-left:5px}
+
+  /* ---------- banners ---------- */
+  #banners{padding:0 16px}
+  #banners:not(:empty){padding-top:10px}
+  .banner{border-radius:6px;padding:7px 12px;margin-bottom:8px;font-weight:700;font-size:12px;
+          display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .banner.red{background:#3d1216;border:1px solid var(--red);color:#ffb4ad}
+  .banner.amber{background:#33280a;border:1px solid var(--amber);color:#e3b341}
+  .banner.blue{background:#11253d;border:1px solid var(--blue);color:#9ecbff}
+  .banner .sub{font-weight:400;color:inherit;opacity:.85}
+
+  /* ---------- context cards (the headline pane) ---------- */
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
+  .card{background:#12171f;border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+  .card .top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .card .who{font-weight:700;color:#fff}
+  .card .big{font-size:22px;font-weight:700;margin:8px 0 2px;letter-spacing:-.02em}
+  .card .of{font-size:12px;color:var(--muted);font-weight:400}
+  .meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;
+        margin-top:8px;font-size:11px;color:var(--muted)}
+  .meta b{color:var(--fg);font-weight:400}
+  .track{position:relative;background:var(--line2);border-radius:3px;height:10px;overflow:hidden}
+  .track .fill{height:10px;border-radius:3px;background:var(--green);transition:width .3s}
+  .track .fill.warn{background:var(--amber)}
+  .track .fill.hot{background:var(--orange)}
+  .track .fill.crit{background:var(--red)}
+  .track .tick{position:absolute;top:-2px;bottom:-2px;width:1px;background:#4d5560}
   .barwrap{display:inline-block;vertical-align:middle;background:var(--line2);border-radius:3px;
-           height:8px;width:120px;overflow:hidden}
+           height:8px;width:110px;overflow:hidden}
   .bar{height:8px;border-radius:3px;background:var(--blue)}
-  .bar.warn{background:var(--amber)} .bar.over{background:var(--red)}
+  .bar.ok{background:var(--green)}
+  .bar.warn{background:var(--amber)} .bar.hot{background:var(--orange)} .bar.crit{background:var(--red)}
   canvas.spark{display:block}
   .agentname{color:var(--fg);font-weight:700}
-  /* min-width:0 lets a grid child actually shrink so its table can scroll
-     inside the pane instead of blowing the column out. */
-  .cols{display:grid;grid-template-columns:2fr 1.3fr;gap:16px}
-  .cols > div{min-width:0;overflow-x:auto}
-  @media (max-width:900px){.cols{grid-template-columns:1fr}}
-  /* quota meters: window / day / account-wide */
-  .meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;
-          margin:4px 0 12px}
+  .barcell{width:130px}
+  /* board tables hug their content instead of stretching label chips to the far edge */
+  #board table{width:auto;min-width:0}
+  #board table td{padding-right:14px}
+  #board > b{display:inline-block;margin-top:8px}
+
+  /* ---------- controls ---------- */
+  .ctlgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+  .ctl{background:#12171f;border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+  .ctl p{margin:0 0 8px;font-size:11px;color:var(--muted);line-height:1.5}
+  .ctl .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+  .drain{display:flex;justify-content:space-between;align-items:center;gap:8px;
+         padding:3px 0;border-bottom:1px solid var(--line2)}
+  .drain:last-child{border-bottom:none}
+  .manifest{margin-top:8px;border:1px solid var(--line2);border-radius:5px;padding:8px;
+            background:#0d1117;max-height:210px;overflow:auto;font-size:11px}
+  .manifest ul{margin:4px 0 0;padding-left:16px}
+  .manifest li{margin:1px 0}
+  details summary{cursor:pointer;color:var(--muted);font-size:11px;margin-top:6px}
+
+  /* ---------- quota meters ---------- */
+  .meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:4px 0 12px}
   .meter{border:1px solid var(--line2);border-radius:6px;padding:8px 10px;background:#12171f}
   .meter .mt{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
   .meter .mv{font-size:18px;font-weight:700;margin:2px 0 5px}
-  .track{position:relative;background:var(--line2);border-radius:3px;height:10px;overflow:hidden}
-  .track .fill{height:10px;border-radius:3px;background:var(--green)}
-  .track .fill.warn{background:var(--amber)} .track .fill.over{background:var(--red)}
-  /* the reserve line: everything right of it belongs to Hassam, not the fleet */
-  .track .resv{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--blue)}
   .meter .ms{color:var(--muted);font-size:11px;margin-top:4px}
-  .estimate{color:var(--muted);font-size:11px}
+  .meter .resv{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--blue)}
   .kv{color:var(--muted);font-size:11px;margin-top:6px}
-  a{color:var(--blue);text-decoration:none}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:900px){.duo{grid-template-columns:1fr}}
+  .cols{display:grid;grid-template-columns:2fr 1.3fr;gap:16px}
+  .cols > div{min-width:0;overflow-x:auto}
+  @media (max-width:900px){.cols{grid-template-columns:1fr}}
+
+  /* ---------- modal + toast ---------- */
+  .modal{position:fixed;inset:0;background:rgba(1,4,9,.72);z-index:100;
+         display:flex;align-items:center;justify-content:center;padding:20px}
+  .modal[hidden]{display:none}
+  .modalbox{background:var(--pane);border:1px solid var(--line);border-radius:8px;
+            padding:16px 18px;max-width:640px;width:100%;max-height:84vh;overflow:auto}
+  .modalbox h3{font-size:13px;color:#fff;text-transform:none;letter-spacing:0}
+  .mact{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+  #mphraselbl{display:block;margin-top:12px;font-size:11px;color:var(--muted)}
+  #minput{display:block;margin-top:5px;width:100%}
+  #toast{position:fixed;right:14px;bottom:14px;z-index:110;display:flex;
+         flex-direction:column;gap:8px;max-width:min(460px,90vw)}
+  .toast{border-radius:6px;padding:8px 12px;font-size:12px;cursor:pointer;
+         border:1px solid var(--line);background:var(--pane);box-shadow:0 6px 20px rgba(0,0,0,.5)}
+  .toast.ok{border-color:var(--green);color:#7ee2a0}
+  .toast.err{border-color:var(--red);color:#ffb4ad}
 </style>
 
-<h1>One Loop — local monitor <span id="ts" class="muted"></span></h1>
-<div id="banner"></div>
+<header>
+  <div class="hrow">
+    <h1>One Loop</h1>
+    <span id="ts" class="muted" style="font-size:11px"></span>
+    <span class="spacer"></span>
+    <span id="p-mode" class="pill off">…</span>
+    <span id="p-run" class="pill off">…</span>
+    <button id="btn-stop" disabled>Stop fleet</button>
+    <button id="btn-dry" disabled>DRY RUN</button>
+  </div>
+  <nav id="tabs">
+    <button data-tab="overview" aria-selected="true">Overview</button>
+    <button data-tab="agents" aria-selected="false">Agents<span class="badge" id="b-agents">0</span></button>
+    <button data-tab="board" aria-selected="false">Board</button>
+    <button data-tab="quota" aria-selected="false">Quota<span class="badge" id="b-quota">—</span></button>
+    <button data-tab="events" aria-selected="false">Events<span class="badge" id="b-block">0</span></button>
+  </nav>
+</header>
 
-<div class="grid">
-  <!-- HEADLINE: subscription window consumption -->
-  <div class="pane wide" id="usagepane">
-    <div class="usagehdr">
-      <h2>Subscription quota — fleet consumption vs reserve</h2>
-      <div class="capline" id="capline"></div>
+<div id="banners"></div>
+
+<main>
+  <!-- ============================ OVERVIEW ============================ -->
+  <section data-tab="overview">
+    <div class="grid">
+      <div class="pane wide">
+        <h2>What is happening right now</h2>
+        <div id="now-counts" class="meters"></div>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>agent</th><th>ticket</th><th>current tool</th>
+            <th class="num">elapsed</th><th class="num">turns</th><th class="barcell">context</th>
+          </tr></thead>
+          <tbody id="now-rows"></tbody>
+        </table></div>
+      </div>
+
+      <div class="duo wide">
+        <div class="pane"><h2>Loop heartbeats</h2>
+          <div class="tw"><table><tbody id="hb"></tbody></table></div></div>
+        <div class="pane"><h2>Pending human gates</h2>
+          <div class="tw"><table><tbody id="gates"></tbody></table></div></div>
+      </div>
     </div>
-    <div id="quotameters" class="meters"></div>
-    <div class="cols">
-      <div>
-        <h2 style="margin-top:10px">Tokens today — per agent</h2>
-        <table>
+  </section>
+
+  <!-- ============================= AGENTS ============================= -->
+  <section data-tab="agents" hidden>
+    <div class="grid">
+      <div class="pane wide">
+        <h2>Context window — how full is each agent</h2>
+        <div id="ctx-cards" class="cards"></div>
+        <div class="kv" id="ctx-note"></div>
+      </div>
+
+      <div class="pane wide">
+        <h2>Recently finished sessions</h2>
+        <div class="tw"><table>
+          <thead><tr>
+            <th>agent</th><th>ticket</th><th>model</th><th>result</th>
+            <th class="num">turns</th><th class="num">final context</th><th class="barcell"></th>
+            <th class="num">in</th><th class="num">out</th><th class="num">ended</th>
+          </tr></thead>
+          <tbody id="recent"></tbody>
+        </table></div>
+      </div>
+
+      <div class="pane wide">
+        <h2>Controls</h2>
+        <div id="ctl-disabled" class="banner amber" hidden></div>
+        <div class="ctlgrid">
+
+          <div class="ctl">
+            <h3>Fleet</h3>
+            <p><code>state/PAUSE</code> — loops claim no new work, and side-effectful tools are
+              denied inside sessions that are already running. Nothing is deleted.</p>
+            <div class="row">
+              <button id="c-pause" class="danger" disabled>Stop all agents</button>
+              <button id="c-resume" class="go" disabled>Resume</button>
+            </div>
+            <p id="c-pause-state" class="muted"></p>
+          </div>
+
+          <div class="ctl">
+            <h3>DRY RUN <span id="c-dry-pill" class="pill off">…</span></h3>
+            <p>ON = the loops run for real locally (read, edit worktrees, run tests, commit)
+              but every GitLab write and forge Bash call is denied. OFF = the fleet mutates
+              real tickets, branches and MRs.</p>
+            <div class="row">
+              <button id="c-dry-on" disabled>Turn DRY RUN on</button>
+              <button id="c-dry-off" class="danger" disabled>Go live…</button>
+            </div>
+          </div>
+
+          <div class="ctl">
+            <h3>Stop a single loop</h3>
+            <p><code>state/DRAIN-&lt;loop&gt;</code> — that loop finishes in-flight work and
+              claims nothing new. The rest of the fleet keeps running.</p>
+            <div id="drains"></div>
+          </div>
+
+          <div class="ctl wide" style="grid-column:1/-1">
+            <h3>Clear context</h3>
+            <p><b>What this actually does.</b> Agent sessions are already fresh every
+              iteration — there is no chat history to wipe. What accumulates and gets re-read
+              is the notes, design docs, QA cases and reports the loops write under
+              <code>state/&lt;loop&gt;/</code>, plus the <code>tickets_cache</code> board
+              mirror. Clearing deletes exactly that. It never touches the events or quota
+              ledgers, git worktrees, branches, or anything on GitLab. Preview first — you
+              get the exact file list before anything is removed.</p>
+            <div class="row">
+              <select id="clr-scope">
+                <option value="loop">one loop</option>
+                <option value="ticket">one ticket</option>
+              </select>
+              <select id="clr-loop"></select>
+              <input id="clr-ticket" type="number" min="1" placeholder="ticket iid" style="width:120px" hidden>
+              <label class="muted" style="font-size:11px">
+                <input type="checkbox" id="clr-tx"> also delete archived transcripts</label>
+              <button id="clr-preview">Preview</button>
+              <button id="clr-go" class="danger" disabled>Clear</button>
+            </div>
+            <div id="clr-out" class="manifest" hidden></div>
+          </div>
+
+          <div class="ctl" style="grid-column:1/-1">
+            <h3>Reset every loop</h3>
+            <p>Clears the accumulated context for <b>all seven loops at once</b> and empties
+              <code>tickets_cache</code>. The board rebuilds from GitLab on each loop's next
+              scan. Requires typing a confirmation phrase.</p>
+            <div class="row">
+              <button id="rst-preview">Preview reset</button>
+              <button id="rst-go" class="danger" disabled>Reset all context…</button>
+            </div>
+            <div id="rst-out" class="manifest" hidden></div>
+          </div>
+
+        </div>
+      </div>
+
+      <div class="pane wide">
+        <h2>Tokens today — per agent</h2>
+        <div class="tw"><table>
           <thead><tr>
             <th>agent</th><th class="num">sessions</th><th class="num">weighted</th>
             <th class="num">input</th><th class="num">output</th><th class="num">cache r/w</th>
-            <th class="barcell">share of window burn</th><th>7-day weighted</th>
+            <th class="barcell">share of window burn</th>
           </tr></thead>
-          <tbody id="agents"></tbody>
-        </table>
-      </div>
-      <div>
-        <h2 style="margin-top:10px">Per loop vs its share</h2>
-        <table>
-          <thead><tr>
-            <th>loop</th><th class="num">window</th><th class="barcell">of share</th>
-            <th class="num">today</th><th class="barcell">of share</th>
-          </tr></thead>
-          <tbody id="loops"></tbody>
-        </table>
-        <div class="kv" id="usdline"></div>
-        <div class="kv">Weighted tokens = input&times;1 + output&times;5 + cache-write&times;1.25 +
-          cache-read&times;0.1 (config/budgets.json). Dollars are <b>not</b> the constraint on a
-          Max subscription &mdash; the shared 5h/7d usage windows are.</div>
+          <tbody id="agent-tokens"></tbody>
+        </table></div>
       </div>
     </div>
+  </section>
+
+  <!-- ============================= BOARD ============================== -->
+  <section data-tab="board" hidden>
+    <div class="pane"><h2>Ticket board (workflow labels)</h2><div id="board"></div></div>
+  </section>
+
+  <!-- ============================= QUOTA ============================== -->
+  <section data-tab="quota" hidden>
+    <div class="pane">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+        <h2>Subscription quota — fleet consumption vs reserve</h2>
+        <div id="capline" style="font-size:12px"></div>
+      </div>
+      <div id="quotameters" class="meters"></div>
+      <div class="cols">
+        <div>
+          <h2 style="margin-top:10px">Tokens today — per agent</h2>
+          <div class="tw"><table>
+            <thead><tr>
+              <th>agent</th><th class="num">sessions</th><th class="num">weighted</th>
+              <th class="num">input</th><th class="num">output</th><th class="num">cache r/w</th>
+              <th class="barcell">share</th><th>7-day weighted</th>
+            </tr></thead>
+            <tbody id="agents"></tbody>
+          </table></div>
+        </div>
+        <div>
+          <h2 style="margin-top:10px">Per loop vs its share</h2>
+          <div class="tw"><table>
+            <thead><tr>
+              <th>loop</th><th class="num">window</th><th class="barcell">of share</th>
+              <th class="num">today</th><th class="barcell">of share</th>
+            </tr></thead>
+            <tbody id="loops"></tbody>
+          </table></div>
+          <div class="kv" id="usdline"></div>
+          <div class="kv">Weighted tokens = input&times;1 + output&times;5 + cache-write&times;1.25 +
+            cache-read&times;0.1 (config/budgets.json). Dollars are <b>not</b> the constraint on a
+            Max subscription &mdash; the shared 5h/7d usage windows are.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================= EVENTS ============================= -->
+  <section data-tab="events" hidden>
+    <div class="grid">
+      <div class="pane wide"><h2>Blockers</h2>
+        <div class="tw"><table><tbody id="block"></tbody></table></div></div>
+      <div class="pane wide scroll" style="max-height:62vh"><h2>Last 50 events</h2>
+        <div class="tw"><table><tbody id="ev"></tbody></table></div></div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal" hidden>
+  <div class="modalbox">
+    <h3 id="mtitle"></h3>
+    <div id="mbody"></div>
+    <label id="mphraselbl" hidden>Type <b id="mphrase"></b> to confirm
+      <input id="minput" autocomplete="off" spellcheck="false"></label>
+    <div class="mact">
+      <button id="mcancel">Cancel</button>
+      <button id="mok" class="danger">Confirm</button>
+    </div>
   </div>
-
-  <div class="pane"><h2>Loop heartbeats</h2><table><tbody id="hb"></tbody></table></div>
-
-  <div class="pane"><h2>Running sessions</h2>
-    <table>
-      <thead><tr>
-        <th>session</th><th>agent</th><th>ticket</th><th>model</th><th class="num">turns</th>
-        <th class="num">in</th><th class="num">out</th><th class="num">est $</th>
-        <th>current tool</th><th class="num">elapsed</th>
-      </tr></thead>
-      <tbody id="sess"></tbody>
-    </table>
-  </div>
-
-  <div class="pane"><h2>Ticket board (workflow labels)</h2><div id="board"></div></div>
-
-  <div class="pane"><h2>Pending human gates</h2><table><tbody id="gates"></tbody></table></div>
-
-  <div class="pane"><h2>Blockers</h2><table><tbody id="block"></tbody></table></div>
-
-  <div class="pane wide" style="max-height:32vh"><h2>Last 50 events</h2>
-    <table><tbody id="ev"></tbody></table></div>
 </div>
+<div id="toast"></div>
 
 <script>
 'use strict';
 const MARKERS = ['Minor', 'Major', 'AI', 'No QA'];
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c =>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const row = cells => '<tr>' + cells.join('') + '</tr>';
-const td  = (c, cls) => `<td${cls ? ` class="${cls}"` : ''}>${c}</td>`;
-const fmt = n => {
+const trow = (cells) => '<tr>' + cells.join('') + '</tr>';
+const td = (c, cls) => '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + c + '</td>';
+
+const fmt = (n) => {
   n = Number(n) || 0;
   if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
   if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
   if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
   return String(n);
 };
-const usd = n => '$' + (Number(n) || 0).toFixed(2);
+const usd = (n) => '$' + (Number(n) || 0).toFixed(2);
+const bytes = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + ' GB';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + ' MB';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + ' kB';
+  return n + ' B';
+};
 // SQLite naive UTC timestamps ("YYYY-MM-DD HH:MM:SS") must not parse as local.
-const parseTs = ts => {
+const parseTs = (ts) => {
   let s = String(ts ?? '').trim().replace(' ', 'T');
   if (!/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) s += 'Z';
   return Date.parse(s);
 };
-const elapsed = iso => {
-  const s = Math.max(0, (Date.now() - parseTs(iso)) / 1000);
+const dur = (sec) => {
+  const s = Math.max(0, Number(sec) || 0);
   if (s < 90) return Math.round(s) + 's';
   if (s < 5400) return Math.round(s / 60) + 'm';
   return (s / 3600).toFixed(1) + 'h';
 };
-const chips = (labels, skip) => labels.split(',').filter(l => l && l !== skip).map(l =>
-  MARKERS.includes(l) ? `<span class="marker">${esc(l)}</span>`
-                      : `<span class="chip">${esc(l)}</span>`).join('');
+const elapsed = (iso) => dur((Date.now() - parseTs(iso)) / 1000);
+const clock = (epochS) => new Date(Number(epochS) * 1000)
+  .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const chips = (labels, skip) => String(labels || '').split(',').filter((l) => l && l !== skip)
+  .map((l) => MARKERS.includes(l)
+    ? '<span class="marker">' + esc(l) + '</span>'
+    : '<span class="chip">' + esc(l) + '</span>').join('');
 
-// --- canvas sparkline: line + soft fill, dpr-aware, last point emphasized ---
+/** innerHTML only when it changed: no layout jump, no lost focus, no canvas redraw. */
+function setHTML(id, html) {
+  const el = $(id);
+  if (el && el.__h !== html) { el.__h = html; el.innerHTML = html; }
+}
+
+// ---------------------------------------------------------------- tabs
+const TABS = ['overview', 'agents', 'board', 'quota', 'events'];
+function currentTab() {
+  const h = (location.hash || '').replace('#', '');
+  if (TABS.includes(h)) return h;
+  const saved = localStorage.getItem('oneloop.tab');
+  return TABS.includes(saved) ? saved : 'overview';
+}
+function setTab(name, push) {
+  if (!TABS.includes(name)) name = 'overview';
+  localStorage.setItem('oneloop.tab', name);
+  if (push && location.hash !== '#' + name) location.hash = name;
+  document.querySelectorAll('nav button').forEach((b) =>
+    b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  document.querySelectorAll('section[data-tab]').forEach((s) => {
+    s.hidden = s.dataset.tab !== name;
+  });
+  if (name === 'quota') drawSparks();
+}
+document.querySelectorAll('nav button').forEach((b) =>
+  b.addEventListener('click', () => setTab(b.dataset.tab, true)));
+window.addEventListener('hashchange', () => setTab(currentTab(), false));
+
+// --------------------------------------------------------------- toasts
+function toast(msg, cls) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (cls || 'ok');
+  el.textContent = msg;
+  el.addEventListener('click', () => el.remove());
+  $('toast').appendChild(el);
+  setTimeout(() => el.remove(), cls === 'err' ? 15000 : 9000);
+}
+
+// --------------------------------------------------------------- modal
+let modalCb = null;
+function openModal(o) {
+  $('mtitle').textContent = o.title;
+  $('mbody').innerHTML = o.html || '';
+  const needPhrase = Boolean(o.phrase);
+  $('mphraselbl').hidden = !needPhrase;
+  $('mphrase').textContent = o.phrase || '';
+  $('minput').value = '';
+  $('mok').textContent = o.okLabel || 'Confirm';
+  $('mok').disabled = needPhrase;
+  modalCb = o.onConfirm;
+  $('modal').hidden = false;
+  if (needPhrase) setTimeout(() => $('minput').focus(), 30);
+}
+function closeModal() { $('modal').hidden = true; modalCb = null; }
+$('mcancel').addEventListener('click', closeModal);
+$('minput').addEventListener('input', () => {
+  $('mok').disabled = $('minput').value.trim() !== $('mphrase').textContent;
+});
+$('minput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !$('mok').disabled) $('mok').click();
+});
+$('mok').addEventListener('click', () => {
+  const cb = modalCb;
+  closeModal();
+  if (cb) cb();
+});
+$('modal').addEventListener('click', (e) => { if (e.target === $('modal')) closeModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+// ------------------------------------------------------------- controls
+let TOKEN = null;
+let CTL_ON = false;
+
+async function control(action, params) {
+  if (!TOKEN) throw new Error('controls unavailable — reload the dashboard');
+  const r = await fetch('/api/control/' + action, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-oneloop-control': TOKEN },
+    body: JSON.stringify(params || {}),
+  });
+  let j = null;
+  try { j = await r.json(); } catch (_) { j = null; }
+  if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+  return j;
+}
+/** Fire an action, toast the outcome, and refresh immediately. */
+function run(action, params) {
+  return control(action, params)
+    .then((j) => { toast(j.message, 'ok'); tick(); return j; })
+    .catch((e) => { toast(String(e.message || e), 'err'); throw e; });
+}
+
+$('btn-stop').addEventListener('click', () => {
+  if (!STATE) return;
+  if (STATE.control.paused) run('resume', {});
+  else run('pause', { note: 'stopped from dashboard' });
+});
+$('c-pause').addEventListener('click', () => run('pause', { note: 'stopped from dashboard' }));
+$('c-resume').addEventListener('click', () => run('resume', {}));
+$('c-dry-on').addEventListener('click', () => run('dry_run_on', {}));
+$('btn-dry').addEventListener('click', () => {
+  if (!STATE) return;
+  if (STATE.control.dry_run) goLive(); else run('dry_run_on', {});
+});
+$('c-dry-off').addEventListener('click', goLive);
+
+function goLive() {
+  openModal({
+    title: 'Turn DRY RUN off — the fleet goes LIVE',
+    okLabel: 'Go live',
+    phrase: 'GO LIVE',
+    html: '<p style="font-size:12px;line-height:1.6">With DRY RUN off, agent sessions may '
+      + 'swap workflow labels, post comments, push branches and open merge requests against '
+      + '<b>gitlab.arbisoft.com/arbisoft/erp</b> for real. Nothing else about the fleet '
+      + 'changes.</p>',
+    onConfirm: () => run('dry_run_off', { confirm: 'GO LIVE' }),
+  });
+}
+
+// --- clear context ---------------------------------------------------
+$('clr-scope').addEventListener('change', () => {
+  const t = $('clr-scope').value === 'ticket';
+  $('clr-ticket').hidden = !t;
+  $('clr-loop').hidden = t;
+  disarmClear();
+});
+['clr-loop', 'clr-ticket', 'clr-tx'].forEach((id) =>
+  $(id).addEventListener('change', disarmClear));
+$('clr-ticket').addEventListener('input', disarmClear);
+
+function clearParams() {
+  const p = { include_transcripts: $('clr-tx').checked };
+  if ($('clr-scope').value === 'ticket') {
+    const t = Number($('clr-ticket').value);
+    if (!Number.isInteger(t) || t <= 0) throw new Error('enter a ticket iid first');
+    p.ticket = t;
+  } else {
+    p.loop = $('clr-loop').value;
+  }
+  return p;
+}
+function disarmClear() {
+  $('clr-go').disabled = true;
+  $('clr-go').textContent = 'Clear';
+  $('clr-out').hidden = true;
+}
+function renderManifest(el, plan) {
+  const list = plan.targets.length
+    ? '<ul>' + plan.targets.map((t) =>
+        '<li><code>' + esc(t.path) + '</code> <span class="muted">' + t.kind + ', '
+        + t.files + ' file(s), ' + bytes(t.bytes) + '</span></li>').join('') + '</ul>'
+    : '<div class="muted">Nothing on disk to remove for this scope.</div>';
+  el.innerHTML =
+    '<b>' + esc(plan.scope) + '</b> — ' + plan.totals.files + ' file(s), '
+    + bytes(plan.totals.bytes)
+    + (plan.tickets_cache_rows ? ' + ' + plan.tickets_cache_rows + ' tickets_cache row(s)' : '')
+    + list
+    + '<div style="margin-top:6px">' + plan.notes.map((n) =>
+        '<div class="muted">• ' + esc(n) + '</div>').join('') + '</div>'
+    + '<details><summary>not touched</summary>' + plan.untouched.map((n) =>
+        '<div class="muted">• ' + esc(n) + '</div>').join('') + '</details>';
+  el.hidden = false;
+}
+
+$('clr-preview').addEventListener('click', () => {
+  let p;
+  try { p = clearParams(); } catch (e) { toast(e.message, 'err'); return; }
+  control('clear_context', Object.assign({ preview: true }, p))
+    .then((j) => {
+      renderManifest($('clr-out'), j.detail);
+      $('clr-go').disabled = false;
+      $('clr-go').textContent = 'Delete ' + j.detail.totals.files + ' file(s)';
+    })
+    .catch((e) => toast(String(e.message || e), 'err'));
+});
+$('clr-go').addEventListener('click', () => {
+  let p;
+  try { p = clearParams(); } catch (e) { toast(e.message, 'err'); return; }
+  run('clear_context', p).then((j) => { renderManifest($('clr-out'), j.detail); disarmClear(); })
+    .catch(() => {});
+});
+
+// --- reset all -------------------------------------------------------
+$('rst-preview').addEventListener('click', () => {
+  control('reset_all', { confirm: 'RESET ALL', preview: true })
+    .then((j) => {
+      renderManifest($('rst-out'), j.detail);
+      $('rst-go').disabled = false;
+    })
+    .catch((e) => toast(String(e.message || e), 'err'));
+});
+$('rst-go').addEventListener('click', () => {
+  openModal({
+    title: 'Reset the accumulated context of every loop',
+    okLabel: 'Reset all',
+    phrase: 'RESET ALL',
+    html: '<p style="font-size:12px;line-height:1.6">Deletes <code>state/&lt;loop&gt;/</code> '
+      + 'for all seven loops and empties <code>tickets_cache</code>. Event history, quota '
+      + 'history, worktrees, branches and GitLab are untouched. This cannot be undone.</p>',
+    onConfirm: () => run('reset_all', { confirm: 'RESET ALL' })
+      .then((j) => { renderManifest($('rst-out'), j.detail); $('rst-go').disabled = true; })
+      .catch(() => {}),
+  });
+});
+
+// --------------------------------------------------------- context bars
+function ctxClass(pct) {
+  if (pct === null || pct === undefined) return '';
+  return pct >= 90 ? 'crit' : pct >= 75 ? 'hot' : pct >= 50 ? 'warn' : 'ok';
+}
+function ctxColour(pct) {
+  if (pct === null || pct === undefined) return 'muted';
+  return pct >= 90 ? 'red' : pct >= 75 ? 'amber' : pct >= 50 ? 'amber' : 'green';
+}
+/** Full-width bar with the 75% / 90% attention marks drawn on it. */
+function ctxTrack(pct) {
+  const w = Math.min(100, Math.max(0, Number(pct) || 0));
+  return '<div class="track"><div class="fill ' + ctxClass(pct) + '" style="width:' + w + '%"></div>'
+    + '<div class="tick" style="left:75%"></div><div class="tick" style="left:90%"></div></div>';
+}
+/** Inline mini bar for table rows. */
+function ctxMini(s) {
+  if (s.context_tokens == null) return '<span class="muted">no sample</span>';
+  const w = Math.min(100, Math.max(0, s.context_pct));
+  return '<div class="barwrap"><div class="bar ' + ctxClass(s.context_pct)
+    + '" style="width:' + w + '%"></div></div>'
+    + '<span class="' + ctxColour(s.context_pct) + '" style="font-size:11px"> '
+    + s.context_pct + '%</span>';
+}
+
+function ctxCard(s) {
+  const est = s.context_exact ? '' : '<span class="est" title="no published figure for this '
+    + 'model id — the dashboard is assuming the smaller window, so this bar over-reads rather '
+    + 'than hiding a problem">~ est.</span>';
+  const head = '<div class="top"><span class="who">' + esc(s.agent) + '</span>'
+    + (s.ticket ? '<span class="lbl">#' + s.ticket + '</span>' : '')
+    + '<span class="spacer"></span>'
+    + '<span class="muted" style="font-size:11px">' + esc(s.model) + '</span></div>';
+
+  if (s.context_tokens == null) {
+    return '<div class="card">' + head
+      + '<div class="big muted" style="font-size:15px">no context sample yet</div>'
+      + '<div class="meta"><span>started <b>' + elapsed(s.started_at) + '</b> ago</span>'
+      + '<span>turns <b>' + s.turns + '</b></span>'
+      + '<span style="grid-column:1/-1" class="muted">the first request has not been '
+      + 'written to this session\'s log yet</span></div></div>';
+  }
+  const left = Math.max(0, s.context_max - s.context_tokens);
+  const delta = s.context_delta === null ? '—'
+    : (s.context_delta >= 0 ? '+' : '') + fmt(s.context_delta);
+  // Requests-to-full at the current growth rate: the actual "is it about to
+  // run out" answer. Only meaningful while context is still growing.
+  const runway = (s.context_delta && s.context_delta > 0)
+    ? Math.floor(left / s.context_delta) : null;
+  return '<div class="card">' + head
+    + '<div class="big ' + ctxColour(s.context_pct) + '">' + fmt(s.context_tokens)
+    + ' <span class="of">/ ' + fmt(s.context_max) + '  ·  ' + s.context_pct + '%</span>'
+    + est + '</div>'
+    + ctxTrack(s.context_pct)
+    + '<div class="meta">'
+    + '<span>headroom <b>' + fmt(left) + '</b></span>'
+    + '<span>growth <b>' + delta + '</b>/req</span>'
+    + '<span>running <b>' + elapsed(s.started_at) + '</b></span>'
+    + '<span>turns <b>' + s.turns + '</b></span>'
+    + '<span>tool <b>' + esc(s.current_tool || '…') + '</b></span>'
+    + '<span>requests <b>&ge;' + s.context_requests + '</b></span>'
+    + '<span style="grid-column:1/-1" class="muted">cache-read '
+    + fmt(s.context_cache_read) + ' · fresh input ' + fmt(s.context_input)
+    + ' · cache-write ' + fmt(s.context_cache_write)
+    + (runway !== null && runway < 40
+        ? ' · <span class="' + (runway <= 3 ? 'red' : 'amber') + '">room for ~' + runway
+          + ' more request' + (runway === 1 ? '' : 's') + ' at this rate</span>' : '')
+    + '</span></div></div>';
+}
+
+// -------------------------------------------------------- quota widgets
+let sparkData = [];
 function drawSpark(canvas, values, color) {
   const w = 130, h = 30, pad = 2;
   const dpr = window.devicePixelRatio || 1;
@@ -171,12 +727,11 @@ function drawSpark(canvas, values, color) {
   canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
   const ctx = canvas.getContext('2d');
   ctx.scale(dpr, dpr);
-  const max = Math.max(...values, 1);
+  const max = Math.max.apply(null, values.concat([1]));
   const n = values.length;
   const step = (w - 2 * pad) / Math.max(n - 1, 1);
-  const X = i => pad + i * step;
-  const Y = v => h - pad - (h - 2 * pad - 4) * (v / max);
-  // area fill
+  const X = (i) => pad + i * step;
+  const Y = (v) => h - pad - (h - 2 * pad - 4) * (v / max);
   ctx.beginPath();
   ctx.moveTo(X(0), h - pad);
   values.forEach((v, i) => ctx.lineTo(X(i), Y(v)));
@@ -184,216 +739,432 @@ function drawSpark(canvas, values, color) {
   ctx.closePath();
   ctx.fillStyle = color + '26';
   ctx.fill();
-  // line
   ctx.beginPath();
-  values.forEach((v, i) => i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)));
+  values.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
   ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.stroke();
-  // last point
   ctx.beginPath();
   ctx.arc(X(n - 1), Y(values[n - 1]), 2, 0, Math.PI * 2);
   ctx.fillStyle = color; ctx.fill();
 }
-
-function meter(pct, width) {
-  if (pct === null || pct === undefined || isNaN(pct)) return '<span class="muted">—</span>';
-  const cls = pct >= 100 ? 'over' : pct >= 80 ? 'warn' : '';
-  const w = Math.min(100, Math.max(0, pct));
-  const col = pct >= 100 ? 'red' : pct >= 80 ? 'amber' : 'muted';
-  return `<div class="barwrap" style="width:${width || 120}px">
-            <div class="bar ${cls}" style="width:${w}%"></div>
-          </div><span class="${col}" style="font-size:11px">${pct}%</span>`;
-}
-
-// --- quota gauge: big % + bar, with the reserve line marked. `used`/`cap` are
-// optional (the account-wide signal gives a percentage and nothing else).
-function gauge(title, used, cap, pct, reservePct, sub) {
-  const p = (pct === null || pct === undefined || isNaN(pct)) ? null : Math.round(pct);
-  const over = p !== null && reservePct !== null && reservePct !== undefined && p >= reservePct;
-  const cls = p === null ? '' : (p >= 100 || over) ? 'over' : p >= 80 ? 'warn' : '';
-  const col = p === null ? 'muted' : (p >= 100 || over) ? 'red' : p >= 80 ? 'amber' : 'green';
-  const bar = `<div class="track"><div class="fill ${cls}" style="width:${Math.min(100, Math.max(0, p || 0))}%"></div>` +
-    (reservePct ? `<div class="resv" style="left:${Math.min(100, reservePct)}%" title="reserve line — the fleet stands down here"></div>` : '') +
-    '</div>';
-  const val = p === null ? '—' : p + '%';
-  const detail = (used !== null && used !== undefined && cap)
-    ? `<span class="muted"> · ${fmt(used)} / ${fmt(cap)} weighted</span>` : '';
-  return `<div class="meter"><div class="mt">${esc(title)}</div>
-            <div class="mv ${col}">${val}${detail}</div>${bar}
-            <div class="ms">${esc(sub || '')}</div></div>`;
-}
-
-const countdown = s => {
-  s = Math.max(0, Number(s) || 0);
-  if (s < 90) return Math.round(s) + 's';
-  if (s < 5400) return Math.round(s / 60) + 'm';
-  return (s / 3600).toFixed(1) + 'h';
-};
-// Unix epoch SECONDS (status-line rate_limits.resets_at) -> local clock.
-const clock = epochS => new Date(Number(epochS) * 1000)
-  .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-// When the oldest burn still inside the rolling window falls out of it.
-const elapsedFwd = (iso, hours) => {
-  const t = parseTs(iso) + hours * 3600e3;
-  return 'in ' + countdown((t - Date.now()) / 1000);
-};
-
-let sparkData = [];   // filled per tick, drawn after innerHTML lands
-
-function render(s) {
-  document.getElementById('ts').textContent = ' @ ' + s.generated_at;
-
-  // PAUSED / DRAINING / QUOTA-PARKED banner. The quota park is machine-set and
-  // auto-clears at the window reset; state/PAUSE is the human's and never is.
-  const b = document.getElementById('banner');
-  const qp = s.usage.quota_pause;
-  if (s.paused || s.drains.length || qp) {
-    b.style.display = 'block';
-    b.textContent = (s.paused ? 'PAUSED by a human (state/PAUSE present)   ' : '')
-      + (qp ? `QUOTA PARK — subscription limit hit (${qp.kind}); resumes ${qp.until} `
-            + `(in ${countdown(qp.in_s)})   ` : '')
-      + s.drains.map(d => 'DRAINING: ' + d.slice(6)).join('  ');
-  } else b.style.display = 'none';
-
-  // --- headline: subscription window consumption ---
-  const u = s.usage;
-  const w = u.window, d = u.day, acct = u.account;
-  document.getElementById('capline').innerHTML =
-    `<span class="muted">reserve: fleet stands down at <b>${w.reserve_pct}%</b> of the shared ` +
-    `${w.hours}h window so interactive Claude Code keeps its headroom</span>`;
-
-  document.getElementById('quotameters').innerHTML = [
-    gauge(`fleet · rolling ${w.hours}h`, w.used, w.cap, w.pct, w.reserve_pct,
-      w.rolls_off_at ? 'oldest burn ages out ' + elapsedFwd(w.rolls_off_at, w.hours) : 'no burn in window'),
-    gauge('fleet · today', d.used, d.cap, d.pct, null, 'local day, resets at midnight'),
-    acct
-      ? gauge('account 5h (fleet + you)', null, null, acct.five_hour_pct, w.reserve_pct,
-          (acct.five_hour_resets_at ? 'resets ' + clock(acct.five_hour_resets_at) : 'reset unknown')
-          + (acct.stale ? ` · SIGNAL STALE (${acct.age_min}m)` : ''))
-      : `<div class="meter"><div class="mt">account-wide 5h/7d</div>
-           <div class="mv muted">no signal</div>
-           <div class="ms">Claude Code only reports <code>rate_limits</code> to an interactive
-             status line — headless sessions cannot see it. Install the harvester (README →
-             "Running on a Max subscription") to gate on real account-wide utilisation.</div>
-         </div>`,
-    acct && acct.seven_day_pct !== null
-      ? gauge('account 7-day (fleet + you)', null, null, acct.seven_day_pct, w.reserve_pct,
-          acct.seven_day_resets_at ? 'resets ' + clock(acct.seven_day_resets_at) : 'reset unknown')
-      : '',
-  ].join('');
-
-  const maxW = Math.max(...u.agents.map(a => a.weighted), 1);
-  sparkData = u.agents.map(a => a.spark_tokens);
-  document.getElementById('agents').innerHTML = u.agents.map((a, i) => row([
-    td(`<span class="agentname">${esc(a.agent)}</span>` +
-       (a.models ? ` <span class="muted" style="font-size:11px">${esc(a.models)}</span>` : ''),),
-    td(a.sessions || '<span class="muted">0</span>', 'num'),
-    td(`<span class="purple">${fmt(a.weighted)}</span>`, 'num'),
-    td(fmt(a.input), 'num'),
-    td(fmt(a.output), 'num'),
-    td(`<span class="muted">${fmt(a.cache_read)}/${fmt(a.cache_write)}</span>`, 'num'),
-    td(`<div class="barwrap"><div class="bar" style="width:${Math.round(100 * a.weighted / maxW)}%"></div></div>`, 'barcell'),
-    td(`<canvas class="spark" data-i="${i}" title="7-day weighted tokens; today ${fmt(a.spark_tokens[6])}"></canvas>`),
-  ])).join('') || row([td('<span class="muted">no sessions today</span>')]);
-
-  document.getElementById('loops').innerHTML = u.loops.map(l => row([
-    td(`<span class="lbl">${esc(l.loop)}</span>`),
-    td(fmt(l.window), 'num'),
-    td(meter(l.window_pct, 70), 'barcell'),
-    td(fmt(l.day), 'num'),
-    td(meter(l.day_pct, 70), 'barcell'),
-  ])).join('') || row([td('<span class="muted">no usage yet</span>')]);
-
-  // USD is deliberately last, small, and labelled: on a Max subscription it is
-  // a local list-rate estimate, not a charge.
-  document.getElementById('usdline').innerHTML =
-    `<span class="estimate">list-rate <b>estimate only, not billed</b>: ` +
-    `${usd(u.usd_estimate_today)} today (ref ${usd(u.usd_cap_estimate)}). ` +
-    `Your Max plan already covers this — it is shown for relative sizing.</span>`;
-
-  // --- heartbeats ---
-  document.getElementById('hb').innerHTML = s.heartbeats.map(h => row([
-    td(`<span class="dot ${h.status}"></span>${esc(h.loop)}`),
-    td(h.age_s === null ? '<span class="muted">never ran</span>'
-       : `last run ${elapsed(h.last_run)} ago <span class="muted">(expect ~${Math.round(h.expected_s / 60)}m)</span>`),
-    // An error is only "live" if the current supervisor process produced it.
-    // A loop on a long schedule (orchestrator, ~3h) keeps its pre-restart error
-    // until it next runs; showing that in red reads as an ongoing failure.
-    td(h.last_error ? `<span class="red">${esc(h.last_error)}</span>`
-      : h.pre_restart_error
-        ? `<span class="dim" title="${esc(h.pre_restart_error)}">failed before restart · not retried yet</span>`
-        : h.stale ? '<span class="dim">no run since restart</span>'
-          : '<span class="green">ok</span>'),
-  ])).join('') || row([td('<span class="muted">no heartbeats yet</span>')]);
-
-  // --- running sessions ---
-  document.getElementById('sess').innerHTML = s.sessions.map(x => row([
-    td(`<span class="muted">${esc((x.session_id || '').slice(0, 8))}</span>`),
-    td(`<span class="lbl">${esc(x.agent)}</span>`),
-    td(x.ticket ? '#' + x.ticket : ''),
-    td(`<span class="muted">${esc(x.model)}</span>`),
-    td(x.turns, 'num'),
-    td(fmt(x.input_tokens), 'num'),
-    td(fmt(x.output_tokens), 'num'),
-    td(`<span class="muted" title="list-rate estimate, not a charge on a subscription">$${(x.cost_usd || 0).toFixed(3)}</span>`, 'num'),
-    td(esc(x.current_tool || '…')),
-    td(elapsed(x.started_at), 'num'),
-  ])).join('') || row([td('<span class="muted">none running</span>')]);
-
-  // --- ticket board ---
-  document.getElementById('board').innerHTML = Object.entries(s.board).map(([col, ts]) =>
-    ts.length ? `<b class="lbl">${esc(col)}</b> <span class="muted">(${ts.length})</span><table><tbody>`
-      + ts.map(t => row([
-          td('#' + t.ticket),
-          td(`<span class="${t.in_state_h > 24 ? 'red' : t.in_state_h > 8 ? 'amber' : 'muted'}">${t.in_state_h}h in state</span>`),
-          td(chips(t.labels, col)),
-        ])).join('') + '</tbody></table>' : '').join('')
-    || '<span class="muted">ticket cache empty — loops have not scanned yet</span>';
-
-  // --- gates ---
-  document.getElementById('gates').innerHTML = s.gates.map(g => row([
-    td(esc(g.gate)),
-    td(g.ticket ? '#' + g.ticket : ''),
-    td(`<span class="${g.age_h > 4 ? 'red' : 'amber'}">${g.age_h}h waiting</span>`),
-    td(`<span class="muted">since ${esc(g.requested_at)}</span>`),
-  ])).join('') || row([td('<span class="green">none</span>')]);
-
-  // --- blockers ---
-  document.getElementById('block').innerHTML = s.blockers.map(x => row([
-    td(`<span class="red">${esc(x.rule)}</span>`),
-    td(esc(x.key)),
-    td(`<span class="muted">since ${esc(x.first_fired_at)}</span>`),
-    td(`alerted x${x.fire_count}`),
-  ])).join('') || row([td('<span class="green">none</span>')]);
-
-  // --- event tail ---
-  document.getElementById('ev').innerHTML = s.events.map(e => row([
-    td(`<span class="muted">${esc(e.ts)}</span>`),
-    td(esc(e.loop)),
-    td(e.ticket ? '#' + e.ticket : ''),
-    td(esc(e.event)),
-    td(esc(e.tool || '')),
-    td(`<span class="muted">${esc((e.detail || '').slice(0, 120))}</span>`),
-  ])).join('');
-
-  // draw sparklines after the DOM is in place
+function drawSparks() {
   const blue = getComputedStyle(document.documentElement).getPropertyValue('--blue').trim() || '#58a6ff';
-  document.querySelectorAll('canvas.spark').forEach(c => {
+  document.querySelectorAll('canvas.spark').forEach((c) => {
     const d = sparkData[Number(c.dataset.i)];
     if (d) drawSpark(c, d, blue);
   });
 }
 
+function meter(pct, width) {
+  if (pct === null || pct === undefined || isNaN(pct)) return '<span class="muted">—</span>';
+  const cls = pct >= 100 ? 'crit' : pct >= 80 ? 'warn' : '';
+  const col = pct >= 100 ? 'red' : pct >= 80 ? 'amber' : 'muted';
+  return '<div class="barwrap" style="width:' + (width || 110) + 'px">'
+    + '<div class="bar ' + cls + '" style="width:' + Math.min(100, Math.max(0, pct)) + '%"></div>'
+    + '</div><span class="' + col + '" style="font-size:11px">' + pct + '%</span>';
+}
+function gauge(title, used, cap, pct, reservePct, sub) {
+  const p = (pct === null || pct === undefined || isNaN(pct)) ? null : Math.round(pct);
+  const over = p !== null && reservePct && p >= reservePct;
+  const cls = p === null ? '' : (p >= 100 || over) ? 'crit' : p >= 80 ? 'warn' : '';
+  const col = p === null ? 'muted' : (p >= 100 || over) ? 'red' : p >= 80 ? 'amber' : 'green';
+  const bar = '<div class="track" style="position:relative">'
+    + '<div class="fill ' + cls + '" style="width:' + Math.min(100, Math.max(0, p || 0)) + '%"></div>'
+    + (reservePct ? '<div class="resv" style="left:' + Math.min(100, reservePct)
+        + '%" title="reserve line — the fleet stands down here"></div>' : '')
+    + '</div>';
+  const detail = (used !== null && used !== undefined && cap)
+    ? '<span class="muted"> · ' + fmt(used) + ' / ' + fmt(cap) + ' weighted</span>' : '';
+  return '<div class="meter"><div class="mt">' + esc(title) + '</div>'
+    + '<div class="mv ' + col + '">' + (p === null ? '—' : p + '%') + detail + '</div>' + bar
+    + '<div class="ms">' + esc(sub || '') + '</div></div>';
+}
+function stat(label, value, cls, sub) {
+  return '<div class="meter"><div class="mt">' + esc(label) + '</div>'
+    + '<div class="mv ' + (cls || '') + '">' + value + '</div>'
+    + '<div class="ms">' + esc(sub || '') + '</div></div>';
+}
+
+// --------------------------------------------------------- degraded read
+/**
+ * The network/degraded signal is owned by another part of the fleet and may not
+ * be in /api/state at all. Probe the shapes it could plausibly take and return
+ * null when nothing is reported — a missing field must never look like an
+ * outage, and an outage must never be silent.
+ */
+function degradedInfo(s) {
+  if (s.degraded === true) return { on: true, circuit: 'degraded', reason: '', since: null };
+  const cand = [s.network, s.network_pause, s.reachability, s.gitlab, s.connectivity,
+                s.health && s.health.network];
+  for (const c of cand) {
+    if (!c || typeof c !== 'object') continue;
+    // circuit: 'ok' | 'degraded' | 'recovering' (src/lib/reachability.ts), plus
+    // the older boolean spellings in case the field lands in another shape.
+    const circuit = c.circuit || null;
+    const on = circuit === 'degraded' || circuit === 'recovering'
+      || c.degraded === true || c.ok === false || c.online === false
+      || c.reachable === false || c.up === false;
+    if (!on) continue;
+    return {
+      on: true,
+      circuit: circuit || 'degraded',
+      reason: String(c.lastError || c.reason || c.error || c.detail || ''),
+      since: c.since || c.since_at || c.degraded_since || null,
+      fails: c.consecutiveFailures || c.consecutive_failures || c.failures || null,
+      next: c.nextProbeAt || c.next_probe_at || null,
+      host: c.host || null,
+    };
+  }
+  return null;
+}
+/** True when any network signal was reported at all — absent must not read "ok". */
+function networkReported(s) {
+  return Boolean(s.network || s.reachability || s.network_pause || s.gitlab || s.connectivity
+    || (s.health && s.health.network) || s.degraded !== undefined);
+}
+
+// ------------------------------------------------------------- rendering
+let STATE = null;
+let loopOptsDone = false;
+let MODE_KNOWN = true;   // does the server report the DRY_RUN mode at all?
+
+function render(s) {
+  STATE = s;
+  // A server build without /api/state.control (or one that refuses controls)
+  // still renders — but it must never ASSERT a mode it did not report. Claiming
+  // "LIVE" while state/DRY_RUN is actually present is the exact misreading this
+  // pane exists to prevent, so an unreported mode shows as unknown.
+  const modeKnown = Boolean(s.control) || ('dry_run' in s);
+  MODE_KNOWN = modeKnown;
+  const c = s.control || {
+    paused: !!s.paused,
+    dry_run: !!s.dry_run,
+    // the older API exposes drains as raw 'DRAIN-<loop>' filenames
+    drains: (s.drains || []).map((d) => ({ loop: String(d).replace(/^DRAIN-/, ''), since: null })),
+    loops: [],
+    enabled: false,
+    reason: 'this dashboard server does not expose controls — restart it to enable them',
+  };
+  TOKEN = c.token || null;
+  CTL_ON = Boolean(c.enabled && TOKEN);
+
+  $('ts').textContent = 'updated ' + new Date(parseTs(s.generated_at)).toLocaleTimeString();
+
+  // ---- header pills: DRY RUN / LIVE and RUNNING / PAUSED ----
+  const mode = $('p-mode');
+  mode.className = 'pill ' + (!modeKnown ? 'off' : c.dry_run ? 'dry' : 'live');
+  mode.textContent = !modeKnown
+    ? 'MODE UNKNOWN — server not reporting'
+    : c.dry_run ? 'DRY RUN — no GitLab writes' : 'LIVE — GitLab writes enabled';
+  mode.title = !modeKnown
+    ? 'This dashboard server predates the DRY_RUN readout. Check state/DRY_RUN on disk, '
+      + 'or restart the dashboard for a live reading.'
+    : '';
+  const runp = $('p-run');
+  runp.className = 'pill ' + (c.paused ? 'paused blink' : 'run');
+  runp.textContent = c.paused ? 'PAUSED' : 'RUNNING';
+
+  $('btn-stop').textContent = c.paused ? 'Resume fleet' : 'Stop fleet';
+  $('btn-stop').className = c.paused ? 'go' : 'danger';
+  $('btn-stop').disabled = !CTL_ON;
+  $('btn-dry').textContent = !modeKnown ? 'DRY RUN ?'
+    : c.dry_run ? 'Go live…' : 'Turn DRY RUN on';
+  $('btn-dry').className = c.dry_run ? 'danger' : '';
+  $('btn-dry').disabled = !CTL_ON;
+
+  // ---- banners ----
+  const qp = s.usage && s.usage.quota_pause;
+  const deg = degradedInfo(s);
+  const banners = [];
+  if (c.paused) {
+    banners.push('<div class="banner red">FLEET PAUSED'
+      + '<span class="sub">state/PAUSE present'
+      + (c.paused_since ? ' since ' + esc(c.paused_since) : '')
+      + ' — no loop claims new work, and side-effectful tools are denied mid-session.</span></div>');
+  }
+  if (qp) {
+    banners.push('<div class="banner amber">QUOTA PARK — subscription limit hit ('
+      + esc(qp.kind) + ')<span class="sub">auto-resumes ' + esc(qp.until) + ' (in '
+      + dur(qp.in_s) + '). Machine-set and self-clearing; delete state/PAUSE-QUOTA to '
+      + 'resume sooner.</span></div>');
+  }
+  if (deg) {
+    banners.push('<div class="banner amber">'
+      + (deg.circuit === 'recovering' ? 'NETWORK RECOVERING' : 'NETWORK DEGRADED')
+      + (deg.host ? ' — ' + esc(deg.host) : '')
+      + '<span class="sub">' + esc(deg.reason || 'GitLab is not reachable — VPN down?')
+      + (deg.fails ? ' · ' + deg.fails + ' consecutive failures' : '')
+      + (deg.since ? ' · since ' + esc(deg.since) : '')
+      + (deg.next ? ' · next probe ' + esc(deg.next) : '') + '</span></div>');
+  }
+  if (c.drains && c.drains.length) {
+    banners.push('<div class="banner blue">DRAINING: '
+      + c.drains.map((d) => esc(d.loop)).join(', ')
+      + '<span class="sub">these loops finish in-flight work and claim nothing new.</span></div>');
+  }
+  setHTML('banners', banners.join(''));
+
+  // ---- tab badges ----
+  $('b-agents').textContent = s.sessions.length;
+  $('b-agents').className = 'badge';
+  const blockN = s.blockers.length;
+  $('b-block').textContent = blockN;
+  $('b-block').className = 'badge' + (blockN ? ' hot' : '');
+  const wpct = s.usage && s.usage.window ? s.usage.window.pct : null;
+  $('b-quota').textContent = (wpct === null || wpct === undefined) ? '—' : wpct + '%';
+  $('b-quota').className = 'badge' + (wpct >= (s.usage.window.reserve_pct || 100) ? ' hot' : '');
+
+  renderOverview(s, c, deg);
+  renderAgents(s, c);
+  renderBoard(s);
+  renderQuota(s);
+  renderEvents(s);
+}
+
+function renderOverview(s, c, deg) {
+  const hottest = s.sessions.reduce((m, x) =>
+    (x.context_pct != null && (m === null || x.context_pct > m)) ? x.context_pct : m, null);
+  setHTML('now-counts', [
+    stat('running sessions', s.sessions.length, s.sessions.length ? 'green' : 'muted',
+      s.sessions.map((x) => x.loop).filter((v, i, a) => a.indexOf(v) === i).join(', ') || 'idle'),
+    stat('fullest context', hottest === null ? '—' : hottest + '%',
+      hottest === null ? 'muted' : ctxColour(hottest),
+      hottest === null ? 'no live sample' : 'of that agent\'s window'),
+    stat('open gates', s.gates.length, s.gates.length ? 'amber' : 'green',
+      s.gates.length ? 'a human must act' : 'nothing waiting on you'),
+    stat('blockers', s.blockers.length, s.blockers.length ? 'red' : 'green',
+      s.blockers.length ? 'see the Events tab' : 'none firing'),
+    stat('loops draining', (c.drains || []).length, (c.drains || []).length ? 'amber' : 'muted',
+      (c.drains || []).map((d) => d.loop).join(', ') || 'all loops accepting work'),
+    stat('network',
+      deg ? deg.circuit.toUpperCase() : (networkReported(s) ? 'ok' : '—'),
+      deg ? 'red' : (networkReported(s) ? 'green' : 'muted'),
+      deg ? (deg.reason || 'GitLab unreachable')
+          : (networkReported(s) ? 'GitLab reachable' : 'no reachability signal reported')),
+  ].join(''));
+
+  setHTML('now-rows', s.sessions.map((x) => trow([
+    td('<span class="lbl">' + esc(x.agent) + '</span> <span class="muted">'
+      + esc(x.model) + '</span>'),
+    td(x.ticket ? '#' + x.ticket : ''),
+    td(esc(x.current_tool || '…')),
+    td(elapsed(x.started_at), 'num'),
+    td(x.turns, 'num'),
+    td(ctxMini(x), 'barcell'),
+  ])).join('') || trow([td('<span class="muted">no sessions running — the supervisor is idle '
+    + 'between ticks, paused, or stopped</span>')]));
+
+  setHTML('hb', s.heartbeats.map((h) => trow([
+    td('<span class="dot ' + h.status + '"></span>' + esc(h.loop)),
+    td(h.age_s === null ? '<span class="muted">never ran</span>'
+      : 'last run ' + elapsed(h.last_run) + ' ago <span class="muted">(expect ~'
+        + Math.round(h.expected_s / 60) + 'm)</span>'),
+    td(h.last_error ? '<span class="red">' + esc(h.last_error) + '</span>'
+      : h.pre_restart_error
+        ? '<span class="dim" title="' + esc(h.pre_restart_error)
+          + '">failed before restart · not retried yet</span>'
+        : h.stale ? '<span class="dim">no run since restart</span>'
+          : '<span class="green">ok</span>'),
+  ])).join('') || trow([td('<span class="muted">no heartbeats yet</span>')]));
+
+  setHTML('gates', s.gates.map((g) => trow([
+    td(esc(g.gate)),
+    td(g.ticket ? '#' + g.ticket : ''),
+    td('<span class="' + (g.age_h > 4 ? 'red' : 'amber') + '">' + g.age_h + 'h waiting</span>'),
+    td('<span class="muted">since ' + esc(g.requested_at) + '</span>'),
+  ])).join('') || trow([td('<span class="green">none</span>')]));
+}
+
+function renderAgents(s, c) {
+  setHTML('ctx-cards', s.sessions.map(ctxCard).join('')
+    || '<div class="muted">No sessions running. Context is measured from the newest request '
+       + 'in each live session\'s log, so this fills in as soon as a loop starts working.</div>');
+
+  const anyEst = s.sessions.some((x) => x.context_tokens != null && !x.context_exact);
+  setHTML('ctx-note',
+    'Context = <b>input + cache-read + cache-write tokens of the newest request</b> in the '
+    + 'session\'s JSONL log — cache reads count, they are the prompt prefix being replayed. '
+    + 'Marks on each bar are 75% and 90% of the model\'s window. Sessions are fresh per '
+    + 'iteration, so this measures one iteration, not the loop\'s lifetime.'
+    + (anyEst ? ' <span class="amber">Bars marked <b>~ est.</b> use a fallback window size '
+      + 'for a model id not in the table (dashboard/controls.ts).</span>' : ''));
+
+  setHTML('recent', (s.sessions_recent || []).map((x) => trow([
+    td('<span class="lbl">' + esc(x.agent) + '</span>'),
+    td(x.ticket ? '#' + x.ticket : ''),
+    td('<span class="muted">' + esc(x.model) + '</span>'),
+    td(x.subtype === 'success' ? '<span class="green">success</span>'
+      : '<span class="red">' + esc(x.subtype || 'unknown') + '</span>'),
+    td(x.turns, 'num'),
+    td(x.context_tokens == null ? '<span class="muted">—</span>'
+      : fmt(x.context_tokens) + ' <span class="muted">/ ' + fmt(x.context_max) + '</span>', 'num'),
+    td(ctxMini(x), 'barcell'),
+    td(fmt(x.input_tokens), 'num'),
+    td(fmt(x.output_tokens), 'num'),
+    td(elapsed(x.ended_at) + ' ago', 'num'),
+  ])).join('') || trow([td('<span class="muted">no finished sessions recorded yet</span>')]));
+
+  // ---- control widgets ----
+  const dis = !CTL_ON;
+  ['c-pause', 'c-resume', 'c-dry-on', 'c-dry-off', 'clr-preview', 'rst-preview']
+    .forEach((id) => { $(id).disabled = dis; });
+  if (dis) { $('clr-go').disabled = true; $('rst-go').disabled = true; }
+
+  const warn = $('ctl-disabled');
+  warn.hidden = Boolean(c.enabled);
+  if (!c.enabled) warn.textContent = 'Controls are disabled — ' + (c.reason || 'unavailable');
+
+  $('c-pause').disabled = dis || c.paused;
+  $('c-resume').disabled = dis || !c.paused;
+  $('c-pause-state').textContent = c.paused
+    ? 'Paused' + (c.paused_since ? ' since ' + c.paused_since : '') + '.'
+    : 'Fleet is accepting work.';
+
+  const dpill = $('c-dry-pill');
+  dpill.className = 'pill ' + (!MODE_KNOWN ? 'off' : c.dry_run ? 'dry' : 'live');
+  dpill.textContent = !MODE_KNOWN ? 'UNKNOWN' : c.dry_run ? 'ON' : 'OFF — LIVE';
+  $('c-dry-on').disabled = dis || !MODE_KNOWN || c.dry_run;
+  $('c-dry-off').disabled = dis || !MODE_KNOWN || !c.dry_run;
+
+  const draining = {};
+  (c.drains || []).forEach((d) => { draining[d.loop] = d.since; });
+  setHTML('drains', (c.loops || []).map((l) => {
+    const on = Object.prototype.hasOwnProperty.call(draining, l);
+    return '<div class="drain"><span>' + esc(l)
+      + (on ? ' <span class="amber">draining</span>' : ' <span class="muted">active</span>')
+      + '</span><button data-loop="' + esc(l) + '" data-act="' + (on ? 'undrain' : 'drain') + '"'
+      + (dis ? ' disabled' : '') + ' class="' + (on ? 'go' : '') + '">'
+      + (on ? 'Resume' : 'Stop') + '</button></div>';
+  }).join(''));
+  $('drains').querySelectorAll('button').forEach((b) => {
+    b.onclick = () => run(b.dataset.act, { loop: b.dataset.loop });
+  });
+
+  if (!loopOptsDone && c.loops && c.loops.length) {
+    loopOptsDone = true;
+    $('clr-loop').innerHTML = c.loops.map((l) =>
+      '<option value="' + esc(l) + '">' + esc(l) + '</option>').join('');
+  }
+
+  const u = s.usage;
+  const maxW = Math.max.apply(null, u.agents.map((a) => a.weighted).concat([1]));
+  setHTML('agent-tokens', u.agents.map((a) => trow([
+    td('<span class="agentname">' + esc(a.agent) + '</span>'
+      + (a.models ? ' <span class="muted" style="font-size:11px">' + esc(a.models) + '</span>' : '')),
+    td(a.sessions || '<span class="muted">0</span>', 'num'),
+    td('<span class="purple">' + fmt(a.weighted) + '</span>', 'num'),
+    td(fmt(a.input), 'num'),
+    td(fmt(a.output), 'num'),
+    td('<span class="muted">' + fmt(a.cache_read) + '/' + fmt(a.cache_write) + '</span>', 'num'),
+    td('<div class="barwrap"><div class="bar" style="width:'
+      + Math.round(100 * a.weighted / maxW) + '%"></div></div>', 'barcell'),
+  ])).join('') || trow([td('<span class="muted">no sessions today</span>')]));
+}
+
+function renderBoard(s) {
+  setHTML('board', Object.entries(s.board).map(([col, ts]) =>
+    ts.length
+      ? '<b class="lbl">' + esc(col) + '</b> <span class="muted">(' + ts.length + ')</span>'
+        + '<div class="tw"><table><tbody>' + ts.map((t) => trow([
+            td('#' + t.ticket),
+            td('<span class="' + (t.in_state_h > 24 ? 'red' : t.in_state_h > 8 ? 'amber' : 'muted')
+              + '">' + t.in_state_h + 'h in state</span>'),
+            td(chips(t.labels, col)),
+          ])).join('') + '</tbody></table></div>'
+      : '').join('')
+    || '<span class="muted">ticket cache empty — loops have not scanned yet, or the cache '
+       + 'was just cleared</span>');
+}
+
+function renderQuota(s) {
+  const u = s.usage;
+  const w = u.window, d = u.day, acct = u.account;
+  setHTML('capline',
+    '<span class="muted">reserve: fleet stands down at <b>' + w.reserve_pct + '%</b> of the '
+    + 'shared ' + w.hours + 'h window so interactive Claude Code keeps its headroom</span>');
+
+  const rollsOff = w.rolls_off_at
+    ? 'oldest burn ages out in ' + dur((parseTs(w.rolls_off_at) + w.hours * 3600e3 - Date.now()) / 1000)
+    : 'no burn in window';
+  setHTML('quotameters', [
+    gauge('fleet · rolling ' + w.hours + 'h', w.used, w.cap, w.pct, w.reserve_pct, rollsOff),
+    gauge('fleet · today', d.used, d.cap, d.pct, null, 'local day, resets at midnight'),
+    acct
+      ? gauge('account 5h (fleet + you)', null, null, acct.five_hour_pct, w.reserve_pct,
+          (acct.five_hour_resets_at ? 'resets ' + clock(acct.five_hour_resets_at) : 'reset unknown')
+          + (acct.stale ? ' · SIGNAL STALE (' + acct.age_min + 'm)' : ''))
+      : '<div class="meter"><div class="mt">account-wide 5h/7d</div>'
+        + '<div class="mv muted">no signal</div>'
+        + '<div class="ms">Claude Code only reports <code>rate_limits</code> to an interactive '
+        + 'status line — headless sessions cannot see it. Install the harvester (README → '
+        + '"Running on a Max subscription") to gate on real account-wide utilisation.</div></div>',
+    acct && acct.seven_day_pct !== null
+      ? gauge('account 7-day (fleet + you)', null, null, acct.seven_day_pct, w.reserve_pct,
+          acct.seven_day_resets_at ? 'resets ' + clock(acct.seven_day_resets_at) : 'reset unknown')
+      : '',
+  ].join(''));
+
+  const maxW = Math.max.apply(null, u.agents.map((a) => a.weighted).concat([1]));
+  sparkData = u.agents.map((a) => a.spark_tokens);
+  setHTML('agents', u.agents.map((a, i) => trow([
+    td('<span class="agentname">' + esc(a.agent) + '</span>'
+      + (a.models ? ' <span class="muted" style="font-size:11px">' + esc(a.models) + '</span>' : '')),
+    td(a.sessions || '<span class="muted">0</span>', 'num'),
+    td('<span class="purple">' + fmt(a.weighted) + '</span>', 'num'),
+    td(fmt(a.input), 'num'),
+    td(fmt(a.output), 'num'),
+    td('<span class="muted">' + fmt(a.cache_read) + '/' + fmt(a.cache_write) + '</span>', 'num'),
+    td('<div class="barwrap"><div class="bar" style="width:'
+      + Math.round(100 * a.weighted / maxW) + '%"></div></div>', 'barcell'),
+    td('<canvas class="spark" data-i="' + i + '" title="7-day weighted tokens; today '
+      + fmt(a.spark_tokens[6]) + '"></canvas>'),
+  ])).join('') || trow([td('<span class="muted">no sessions today</span>')]));
+
+  setHTML('loops', u.loops.map((l) => trow([
+    td('<span class="lbl">' + esc(l.loop) + '</span>'),
+    td(fmt(l.window), 'num'),
+    td(meter(l.window_pct, 70), 'barcell'),
+    td(fmt(l.day), 'num'),
+    td(meter(l.day_pct, 70), 'barcell'),
+  ])).join('') || trow([td('<span class="muted">no usage yet</span>')]));
+
+  setHTML('usdline',
+    '<span class="muted">list-rate <b>estimate only, not billed</b>: ' + usd(u.usd_estimate_today)
+    + ' today (ref ' + usd(u.usd_cap_estimate) + '). Your Max plan already covers this — it is '
+    + 'shown for relative sizing.</span>');
+
+  if (currentTab() === 'quota') drawSparks();
+}
+
+function renderEvents(s) {
+  setHTML('block', s.blockers.map((x) => trow([
+    td('<span class="red">' + esc(x.rule) + '</span>'),
+    td(esc(x.key)),
+    td('<span class="muted">since ' + esc(x.first_fired_at) + '</span>'),
+    td('alerted x' + x.fire_count),
+  ])).join('') || trow([td('<span class="green">none</span>')]));
+
+  setHTML('ev', s.events.map((e) => trow([
+    td('<span class="muted">' + esc(e.ts) + '</span>'),
+    td(e.loop === 'dashboard' ? '<span class="purple">dashboard</span>' : esc(e.loop)),
+    td(e.ticket ? '#' + e.ticket : ''),
+    td(e.event === 'control' ? '<span class="purple">control</span>' : esc(e.event)),
+    td(esc(e.tool || '')),
+    td('<span class="muted">' + esc((e.detail || '').slice(0, 120)) + '</span>'),
+  ])).join('') || trow([td('<span class="muted">no events yet</span>')]));
+}
+
+// ----------------------------------------------------------------- poll
 async function tick() {
   let s;
   try {
     s = await (await fetch('/api/state', { cache: 'no-store' })).json();
-  } catch {
-    document.getElementById('ts').textContent = ' (monitor unreachable)';
+  } catch (_) {
+    $('ts').textContent = '(monitor unreachable)';
     return;
   }
-  try { render(s); }
-  catch (err) { document.getElementById('ts').textContent = ' (render error: ' + err + ')'; }
+  try { render(s); } catch (err) { $('ts').textContent = '(render error: ' + err + ')'; }
 }
+setTab(currentTab(), false);
 tick();
 setInterval(tick, 5000);
 </script>

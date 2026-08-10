@@ -10,7 +10,19 @@
 //
 // Rules: stuck_in_progress>4h, stale_review>12h, merge_wait>12h,
 // deploy_wait>24h, gate_pending>4h, maintenance unresolved, quota80,
-// quota_park, loop_dead (heartbeat older than 2x the loop's expected schedule).
+// quota_park, loop_dead (heartbeat older than 2x the loop's expected schedule),
+// network_degraded.
+//
+// NETWORK OUTAGES. When the VPN drops, GitLab goes away and the supervisor's
+// circuit breaker (src/lib/reachability.ts) parks the fleet behind
+// state/PAUSE-NETWORK. Every fleet-health rule above then goes true at once —
+// loops stop ticking, tickets stop moving — and the on-call human gets eight
+// different alerts describing one cause. So while the circuit is open those
+// rules are HELD: still counted as active (nothing silently auto-resolves and
+// re-fires afterwards), just never posted. The outage itself is announced once
+// by the supervisor at the transition, and once more on recovery; the
+// network_degraded row here exists only so the dashboard's blocker strip shows
+// it — this file never posts it.
 //
 // Runs inside dashboard/server.ts (setInterval). Standalone (for testing):
 //   npx tsx dashboard/blockers.ts --once
@@ -40,7 +52,90 @@ interface Firing {
   key: string;
   mention: (string | undefined)[];
   msg: string;
+  /** false => record it for the dashboard, never post it to Slack. */
+  notify?: boolean;
+  /** true => keep the key active (no auto-resolve) but neither post nor touch the row. */
+  hold?: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Network partition state — written by the supervisor's circuit breaker.
+// ---------------------------------------------------------------------------
+
+/**
+ * How long state/PAUSE-NETWORK is believed without a refresh. The supervisor
+ * re-stamps checked_at every tick while degraded, so anything older means the
+ * supervisor is gone — in which case the fleet is not running and suppressing
+ * its own health alerts would be a lie. Mirrors ONELOOP_NET_STALE_MS in
+ * src/lib/reachability.ts.
+ */
+const NETWORK_STALE_MS = Number(process.env.ONELOOP_NET_STALE_MS) > 0
+  ? Number(process.env.ONELOOP_NET_STALE_MS) : 15 * 60_000;
+
+export interface NetworkPauseState {
+  circuit: string;
+  since: string;
+  checked_at: string;
+  next_probe_at: string;
+  consecutive_failures: number;
+  kind: string;
+  reason: string;
+  /** Seconds the fleet has been network-parked, for the dashboard. */
+  down_s: number;
+}
+
+/**
+ * The live network park, or null when the link is fine. Exported so
+ * dashboard/server.ts can put it in /api/state without importing anything from
+ * src/ (this process only ever reads the file the supervisor writes).
+ */
+export function networkPauseState(): NetworkPauseState | null {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'PAUSE-NETWORK'), 'utf8'));
+    const checked = Date.parse(p.checked_at || p.set_at || '');
+    if (!Number.isFinite(checked) || Date.now() - checked > NETWORK_STALE_MS) return null;
+    const since = Date.parse(p.since);
+    return {
+      circuit: String(p.circuit || 'degraded'),
+      since: String(p.since || ''),
+      checked_at: String(p.checked_at || ''),
+      next_probe_at: String(p.next_probe_at || ''),
+      consecutive_failures: Number(p.consecutive_failures) || 0,
+      kind: String(p.kind || 'network'),
+      reason: String(p.reason || ''),
+      down_s: Number.isFinite(since) ? Math.round((Date.now() - since) / 1000) : 0,
+    };
+  } catch {
+    return null;                      // no file (normal) or unreadable
+  }
+}
+
+/**
+ * The value dashboard/server.ts should put on /api/state as `network`. Unlike
+ * networkPauseState() this is ALWAYS an object: a missing key would make the
+ * dashboard render "no reachability signal" instead of a green light, and the
+ * absence of a park is the supervisor's own definition of a healthy link.
+ */
+export function networkState(): NetworkPauseState & { reachable: boolean } {
+  const p = networkPauseState();
+  if (p) return { ...p, reachable: false };
+  return {
+    circuit: 'ok', reachable: true, since: '', checked_at: '', next_probe_at: '',
+    consecutive_failures: 0, kind: 'ok', reason: '', down_s: 0,
+  };
+}
+
+/**
+ * Rules whose trigger is "the fleet or the board stopped moving". During a
+ * partition that is true of all of them, and the cause is the partition — one
+ * alert, not eight. Quota rules are NOT here: they read the local ledger, stay
+ * true independent of the network, and cannot spam during an outage anyway
+ * (nothing is burning tokens).
+ */
+const HELD_WHILE_DEGRADED = new Set([
+  'stuck_in_progress', 'stale_review', 'merge_wait', 'deploy_wait',
+  'gate_pending', 'maintenance', 'loop_dead',
+]);
 
 interface Humans {
   owner?: string; merge?: string; deploy?: string;
@@ -147,6 +242,25 @@ function firings(): Firing[] {
       out.push({ rule: 'loop_dead', key: h.loop, mention: [humans.owner],
         msg: `${h.loop} heartbeat is stale (last run ${h.last_run || 'never'})` });
   }
+
+  // ---- network partition. The supervisor owns the Slack narration (exactly
+  // one message on the way down, one on the way back up, with the downtime);
+  // this row exists for the dashboard, and it is what holds the rules above.
+  const net = networkPauseState();
+  if (net) {
+    for (const f of out) if (HELD_WHILE_DEGRADED.has(f.rule)) f.hold = true;
+    const mins = Math.round(net.down_s / 60);
+    out.push({
+      rule: 'network_degraded',
+      // Keyed by the outage's start, so a NEW outage is a new row rather than
+      // a re-fire of the old one.
+      key: net.since || 'unknown',
+      mention: [humans.owner],
+      notify: false,
+      msg: `GitLab unreachable for ${mins}m (${net.kind}: ${net.reason}) — fleet dispatch ` +
+        `parked, next probe ${net.next_probe_at}. Other blocker rules held meanwhile.`,
+    });
+  }
   return out;
 }
 
@@ -231,12 +345,18 @@ export async function runBlockerSweep(database = db): Promise<void> {
         .run(a.rule, a.key);
 
   for (const f of active) {
+    // HELD by a network partition: the key stayed in activeKeys above, so the
+    // alert neither resolves nor re-fires — it simply waits out the outage with
+    // its backoff state untouched.
+    if (f.hold) continue;
+
     const a = rows<{
       rule: string; key: string; last_fired_at: string;
       fire_count: number; fires_today: number; day: string; resolved_at: string | null;
     }>('SELECT * FROM alerts WHERE rule = ? AND key = ?', f.rule, f.key)[0];
 
     if (a && !a.resolved_at) {
+      if (f.notify === false) continue;   // already on the dashboard; never posted
       // Dedup: already alerted -> backoff + daily cap.
       const firesToday = a.day === today ? a.fires_today : 0;
       const wait = BACKOFF_MS[Math.min(a.fire_count, BACKOFF_MS.length - 1)];
@@ -251,6 +371,9 @@ export async function runBlockerSweep(database = db): Promise<void> {
                           last_fired_at = datetime('now'), fire_count = 1, fires_today = 1,
                           day = excluded.day, resolved_at = NULL`).run(f.rule, f.key, today);
     }
+    // Recorded for the dashboard, but somebody else owns the narration — the
+    // supervisor posts the network transitions itself, exactly once each.
+    if (f.notify === false) continue;
     const mentions = [...new Set(f.mention.filter((u): u is string =>
       Boolean(u) && !String(u).startsWith('U_')))];   // skip unfilled placeholder ids
     await post(`BLOCKER [${f.rule}] ${f.msg}`, mentions);

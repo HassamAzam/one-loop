@@ -47,7 +47,28 @@ npm run up                               # one command — every agent mobilized
 - **Dashboard:** http://localhost:5050 — board, running sessions, subscription window consumption vs the reserve, per-agent/per-loop tokens, gates, blockers, event tail.
 - **Kill switches:** `touch state/PAUSE` freezes every loop (side-effectful tools are denied in already-running sessions too); `touch state/DRAIN-<loop>` (e.g. `DRAIN-devloop`) stops one loop picking up new work; delete the file to resume. `state/PAUSE-QUOTA` is the *machine's* park after a subscription usage limit — it is written and cleared automatically at the window reset, and is a separate file precisely so nothing ever silently lifts a pause you set.
 - **Hooks:** role-gated on `ONELOOP_ROLE` — your own interactive Claude Code sessions are untouched. Remove with `bash scripts/uninstall-hooks.sh`. Offline test suite: `bash scripts/verify-hooks.sh`.
-- **Verify the tree:** `npm run check` (tsc + node --check on every hook/slack script).
+- **Verify the tree:** `npm run check` (tsc + node --check on every hook/slack script), `npm run verify:schema` (every module that opens `state/oneloop.db` agrees about the schema).
+
+## Surviving a VPN drop
+
+GitLab lives behind FortiClient, and that tunnel drops. Without a circuit breaker the fleet pours sessions into a black hole: every agent burns its full timeout on a call that cannot succeed, and the quota goes with it. `src/lib/reachability.ts` prevents that.
+
+**Three states, not two.** `ok` → `degraded` after 2 consecutive probe failures → `recovering` on the first success → `ok` only after 2 consecutive successes. `recovering` is why a 5-second blip cannot flap the fleet or the alert channel.
+
+**What counts as down.** A timeout, a connection error, or **5xx** — GitLab answering with a 500, or a captive portal answering for it, means work cannot proceed either way. **401/403 does not**: the server answered, so a bad token is an auth problem, and letting it trip the breaker would make a wrong `GITLAB_TOKEN` look like a permanent outage.
+
+**What happens while degraded.**
+
+- The supervisor's per-tick `networkGate()` dispatches nothing — no scans, no workers, no orchestrator.
+- `state/PAUSE-NETWORK` is written, and `hooks/pause-check.js` (the catch-all `PreToolUse` hook) denies **every** `mcp__gitlab__*` call in every running session — reads included, since a read into a partition just burns the session's timeout. The denial tells the agent to stop and summarize rather than retry.
+- Sessions already in flight are **not** killed: a dev agent editing its worktree or running tests is doing useful local work. `Read`, `Bash`, `Write` all still pass.
+- The blocker sweep holds the seven "the fleet stopped moving" rules (`stuck_in_progress`, `stale_review`, `merge_wait`, `deploy_wait`, `gate_pending`, `maintenance`, `loop_dead`). They are *held*, not resolved, so a genuine `merge_wait` does not silently clear and re-alert afterwards. Quota rules keep firing — they do not depend on the network.
+
+**Alerting is exactly one message down and one up** (with downtime), posted by the supervisor. The dashboard records a `network_degraded` row but never posts it, which is what keeps "exactly one" true with two processes running.
+
+**Recovery polls on a backoff ladder** — 30 s, 60 s, 120 s, 300 s — so a long outage is not a busy loop. `state/PAUSE-NETWORK` carries a `checked_at` that the supervisor re-stamps every tick and hooks ignore after 15 minutes: a supervisor killed mid-outage must not wedge every session's GitLab access forever.
+
+Nothing here needs a human. The park clears itself, and the next scan repairs whatever was half-done from GitLab truth.
 
 ## Running on a Max subscription
 
@@ -90,6 +111,53 @@ Verify by hand with `/status` in an interactive session: a *Login method* row me
 
 **One honest caveat.** The headless CLI path on subscription auth is explicitly documented and supported (`claude setup-token` exists "for CI pipelines and scripts", and the Claude Code GitHub Action bills OAuth-token runs to your subscription). Driving the same binary through the Agent SDK *library* on a consumer subscription is undocumented: the SDK quickstart's only documented auth path is an API key, and it carries a note that third-party developers may not offer claude.ai login or rate limits *to their products' users*. That note targets reselling, not a personal harness on your own machine under your own login — but Anthropic publishes nothing resolving the personal-use case, so treat it as unverified. If you want zero ambiguity, drive `claude -p --output-format stream-json` as a subprocess instead of the SDK library; same loop, same credential, fully documented.
 
+## Driving the fleet from Slack
+
+`slack/listener.ts` turns messages in `#oneloop-feed`, `#oneloop-alerts` and `#oneloop-management` into rows in a `trigger_queue` table. The **supervisor is still the only thing that starts a session** — a trigger is a request, and every existing guard (PAUSE, DRAIN, quota, network breaker, semaphore, in-flight) applies to it unchanged.
+
+**The command vocabulary** (`config/slack-triggers.json` — grammar in config, parsing in code; no regex is ever compiled from config or from Slack):
+
+| Say | Does |
+|---|---|
+| `run qa` / `start qa` / `wake qa` / `kick qa` / `scan qa` | Run one loop's normal iteration now |
+| `run qa on 8608` | Run one known ticket through a loop, skipping the scan |
+| `run all` / `run everything` / `run fleet` | Wake every worker loop |
+| `status` / `state` | Fleet status: mode, per-loop last run, in-flight work, queued triggers |
+| `status devloop` | One loop |
+| `pause` / `stop` / `halt` | Write `state/PAUSE` — the human kill switch |
+| `resume` / `unpause` / `continue` | Clear it |
+| `help` / `commands` | The list |
+
+Loop aliases: `dev`→devloop, `design`→designer, `review`/`cr`→codereview, `auto`→automation, `all`/`everything`/`fleet`→every loop.
+
+**A message becomes an action only if the sender is allowlisted in `config/humans.json` AND every token is consumed by the grammar.** `run devloop and delete all branches` is not a partial command — it is not a command at all. The queue row is `{action, loop, ticket, actor}` and nothing else: the raw text is never stored, never logged, and cannot reach a prompt. The one Slack-derived value that enters a prompt is a fixed hint sentence interpolating a regex-validated user id and a loop name.
+
+**Agent→agent handoffs are authenticated, not parsed.** A worker can end its final message with `HANDOFF: <loop> <why>`, and `src/lib/feed.ts` writes a fixed marker — `[[oneloop:handoff v1 from=… to=… iid=…]]` — into its own Slack message. The listener honours it only from a message authored by one of our own persona bots (resolved via `auth.test`) and only for a route in `handoff.routes` (pm→designer/devloop, devloop→codereview/qa, qa→devloop/pm, …). A handoff is only ever an **accelerator**: the receiving loop's next GitLab scan would find the same work anyway, so a dropped or unrouted handoff costs latency, not correctness. `BLOCKED: <reason>` is the companion marker for "I cannot finish and retrying will not help".
+
+**Degradation.** Socket Mode needs `SLACK_APP_TOKEN_MONITOR` (an `xapp-` token). Until that is set the listener falls back to polling `conversations.history`, and switches to Socket Mode automatically once a real token appears — the placeholder in `.env.example` is explicitly rejected rather than sent into a doomed reconnect loop. Cursors baseline at "now" on first sight, so a cold start never replays backlog. Every path no-ops without tokens, channels, or network.
+
+> **Currently inert:** `config/humans.json` is still all `U_*_FILL_IN`, so the allowlist is empty and **every command is refused** — fail-closed by design, logged once as `trigger_no_allowlist`. Filling in real Slack ids is the only step needed to make triggers live.
+
+Test the grammar without Slack: `npx tsx slack/listener.ts --parse "run qa on 8608"`, `--queue`, `--once`.
+
+## Dashboard
+
+`npm run dashboard` → http://localhost:5050. Five tabs:
+
+| Tab | Shows |
+|---|---|
+| **Overview** | Mode banner (paused / dry-run / network), loop heartbeats with staleness, open gates, active blockers |
+| **Agents** | Running and recently-ended sessions, each with a live **context-window** reading |
+| **Board** | The GitLab label state machine as columns, with time-in-state |
+| **Quota** | Rolling-window and daily weighted-token consumption vs the ceilings and the reserve |
+| **Events** | Filterable event tail (by loop, by event type) |
+
+**The context reading is measured, not inferred.** The `sessions` table only gets token counts when a session *ends*, and they are cumulative — useless for "how full is this window right now". The live figure comes from the newest request in `logs/iterations/<loop>/*.jsonl`: `input + cache_read + cache_creation`. Cache reads count, because they are the prompt prefix being replayed — occupying the window even though they bill at ~0.1x. Each card also shows growth per request and **"room for ~N more requests at this rate"**. Window sizes come from a table keyed by model id, overridable via `config/model-windows.json`; an unknown model falls back to the *smaller* 200k and is flagged `~ est.`, so the bar over-reads rather than hiding a problem.
+
+**Controls** (pause, resume, drain, undrain, dry-run on/off, clear context) are refused outright when the server is bound non-locally without `BASIC_AUTH_USER`/`BASIC_AUTH_PASS`. Every action requires a per-process token, a JSON content-type, a same-origin request, and writes an `events` row. Turning dry-run **off** additionally requires typing `GO LIVE`. `DASH_CONTROLS=off` disables them entirely; `DASH_BLOCKERS=off` skips the in-process blocker sweep (use it when running a second dashboard, so two sweepers don't race the `alerts` table).
+
+**What "clear context" actually clears.** Sessions are already fresh per iteration — one `query()` per run — so there is no long-lived conversation to truncate. The button deletes **`state/<loop>/`** (everything that loop accumulated and re-reads on later iterations) and, for a fleet-wide clear, **`tickets_cache`** rows. You get an exact file list with sizes and an explicit "not touched" list before it arms. It never touches: the `events` / `quota_usage` ledgers, git worktrees, branches, anything on GitLab, the port leases in `state/ports.json`, the `state/last-run.json` schedule, the PAUSE/DRY_RUN switches, or `state/transcripts/` — transcripts only on opt-in.
+
 ## Layout
 
 | Path | What it is |
@@ -97,7 +165,7 @@ Verify by hand with `/status` in an interactive session: a *Login method* row me
 | `src/` | Supervisor, per-loop specs, Agent SDK session runner, SQLite/GitLab/worktree helpers |
 | `config/` | Models per loop, closed label set + transitions, subscription quota ceilings + reserve, humans, skill map |
 | `hooks/` | Guardrail hooks merged into `~/.claude/settings.json` (label/git/write/quota/pause policy) |
-| `scripts/` | Hook install/uninstall/verify |
+| `scripts/` | Hook install/uninstall/verify, DB schema-agreement check |
 | `dashboard/` | Local monitor server + blocker escalation ([docs](dashboard/README.md)) |
 | `slack/` | Persona app manifests, posting layer, human-gate approver ([setup guide](slack/README.md)) |
 | `skills/` | Vendored ERP skills injected into loop prompts ([index](skills/INDEX.md)) |
@@ -109,9 +177,10 @@ Honest list of what does **not** work out of the box:
 
 1. **Slack tokens + apps** — the seven persona apps must be created from `slack/manifests/*.yml`, installed to the workspace, and their `xoxb-`/`xapp-` tokens put in `.env` (see [slack/README.md](slack/README.md)). Without them: agents still run; statuses/gates/alerts degrade to SQLite + console, orchestrator reports land in `state/orchestrator/reports/` only.
 2. **Slack channels** — create the five channels, fill `config/slack-channels.json`, then `node slack/bootstrap-join.js`.
-3. **`config/humans.json`** — placeholder `U_*_FILL_IN` Slack user ids must be replaced; until then gate messages mention no one and the reaction-fallback allowlist is only `APPROVER_USER_IDS`.
-4. **GitLab MCP server pin** — `src/config.ts` defaults to `npx -y @zereight/mcp-gitlab`; replace with the exact output of `claude mcp get gitlab` via `GITLAB_MCP_CMD`/`GITLAB_MCP_ARGS` in `.env` so sessions use the identical server your interactive Claude Code uses.
-5. **QA dual-model nuance** — QA "opus for case design / sonnet for execution" is approximated with a single per-loop model via `config/models.json` `overrides`, not two sessions.
-6. **Designer file uploads** — the `files:write` scope is reserved in the designer manifest but no `files.uploadV2` helper is implemented yet; mockups ride GitLab attachments.
-7. **Design → dev label swap** — env-gated off (`ALLOW_DESIGN_SWAP=false`) pending the Design-tag ruling; the transition exists but any agent attempt is denied until you flip it.
-8. **Process manager** — `npm run up` is a foreground process; no launchd plists are shipped yet (referenced label: `com.oneloop.approver`). Use tmux or write plists if you want survive-reboot behavior.
+3. **`config/humans.json`** — placeholder `U_*_FILL_IN` Slack user ids must be replaced; until then gate messages mention no one, the reaction-fallback allowlist is only `APPROVER_USER_IDS`, and the Slack **command allowlist is empty so every trigger is refused** (see [Driving the fleet from Slack](#driving-the-fleet-from-slack)).
+4. **`SLACK_APP_TOKEN_MONITOR`** — the `xapp-` token for Socket Mode is not set, so `slack/approver.ts` cannot run its Bolt app and `slack/listener.ts` falls back to polling. Both pick up Socket Mode automatically once a real token appears. Note that with the approver running, `@one-loop-monitor status` yields two replies: the approver's pending-gate list and the listener's fleet status.
+5. **GitLab MCP server pin** — `src/config.ts` defaults to `npx -y @zereight/mcp-gitlab`; replace with the exact output of `claude mcp get gitlab` via `GITLAB_MCP_CMD`/`GITLAB_MCP_ARGS` in `.env` so sessions use the identical server your interactive Claude Code uses.
+6. **QA dual-model nuance** — QA "opus for case design / sonnet for execution" is approximated with a single per-loop model via `config/models.json` `overrides`, not two sessions.
+7. **Designer file uploads** — the `files:write` scope is reserved in the designer manifest but no `files.uploadV2` helper is implemented yet; mockups ride GitLab attachments.
+8. **Design → dev label swap** — env-gated off (`ALLOW_DESIGN_SWAP=false`) pending the Design-tag ruling; the transition exists but any agent attempt is denied until you flip it.
+9. **Process manager** — `npm run up` is a foreground process; no launchd plists are shipped yet (referenced label: `com.oneloop.approver`). Use tmux or write plists if you want survive-reboot behavior.

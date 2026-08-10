@@ -1,0 +1,79 @@
+{
+  "_comment": "The COMPLETE vocabulary slack/listener.ts will act on. Slack text is DATA: a message only becomes an action if (a) the sender is in the config/humans.json allowlist, and (b) every token of the message is consumed by the grammar below. Anything else is ignored. There is no free-text path from Slack into an agent prompt — the listener produces a closed {action, loop, ticket} struct and the raw message text is never stored or forwarded.",
+
+  "_comment_enabled": "Master switch. false -> the listener starts in 'off' mode and the supervisor drains nothing. Env ONELOOP_SLACK_LISTENER=0 also forces off.",
+  "enabled": true,
+
+  "_comment_polling": "Socket Mode is primary; polling is the fallback used while SLACK_APP_TOKEN_MONITOR is unset. Slack now rate-limits conversations.history to ~1 request/minute and 15 messages/request for non-Marketplace apps, so history_limit stays at 15 and a channel that answers 'ratelimited' is backed off for channel_backoff_ms. When Socket Mode IS connected the poll drops to reconcile_interval_ms and exists only to catch anything the socket missed (the ts dedupe makes the overlap free).",
+  "poll_interval_ms": 30000,
+  "reconcile_interval_ms": 300000,
+  "channel_backoff_ms": 120000,
+  "history_limit": 15,
+
+  "_comment_channels": "Channel KEYS from config/slack-channels.json — never raw ids here.",
+  "channels": ["feed", "alerts", "management"],
+
+  "_comment_limits": "Messages longer than max_text_len are not even parsed (a command is short; this also bounds any pathological input). An allowlisted human is still capped at max_commands_per_actor_per_hour accepted commands so one compromised account cannot drive the fleet.",
+  "max_text_len": 200,
+  "max_commands_per_actor_per_hour": 30,
+
+  "_comment_require_mention": "true -> only messages that start with @one-loop-monitor are considered. false -> a bare 'status' from an allowlisted human in a One Loop channel also counts (these channels are the control surface, not general chat).",
+  "require_mention": false,
+
+  "_comment_verbs": "token -> action. The action set is closed: run | status | pause | resume | help. 'scan' is an alias of 'run' (a run of a loop IS its scan plus fan-out). Only the FIRST token is read as a verb.",
+  "verbs": {
+    "run": "run",
+    "start": "run",
+    "wake": "run",
+    "kick": "run",
+    "scan": "run",
+    "status": "status",
+    "state": "status",
+    "pause": "pause",
+    "stop": "pause",
+    "halt": "pause",
+    "resume": "resume",
+    "unpause": "resume",
+    "continue": "resume",
+    "help": "help",
+    "commands": "help"
+  },
+
+  "_comment_loops": "alias -> canonical loop name (must match src/loops/index.ts). '*' means every loop.",
+  "loops": {
+    "pm": "pm",
+    "designer": "designer",
+    "design": "designer",
+    "dev": "devloop",
+    "devloop": "devloop",
+    "review": "codereview",
+    "codereview": "codereview",
+    "cr": "codereview",
+    "qa": "qa",
+    "automation": "automation",
+    "auto": "automation",
+    "orchestrator": "orchestrator",
+    "everything": "*",
+    "all": "*",
+    "fleet": "*"
+  },
+
+  "_comment_filler": "Ignorable connective tokens. Deliberately short: any token that is not a verb, a loop alias, a ticket number, or listed here makes the whole message a non-command. 'and'/'then' are NOT filler — chained-looking text must never half-execute.",
+  "filler": ["on", "the", "for", "please", "pls", "loop", "agent", "ticket", "issue", "now", "to"],
+
+  "_comment_actions_enabled": "Remove an action here to disable it fleet-wide without touching code.",
+  "actions_enabled": ["run", "status", "pause", "resume", "help"],
+
+  "_comment_handoff": "Agent -> agent wakeups. NOT prose parsing: src/lib/feed.ts writes a fixed marker '[[oneloop:handoff v1 from=<loop> to=<loop> iid=<n>]]' into its own Slack message, and the listener accepts it ONLY from a message authored by one of our own persona bots (auth.test-resolved user_id/bot_id) AND only when routes allows from -> to. Anything else is ignored.",
+  "handoff": {
+    "enabled": true,
+    "routes": {
+      "pm": ["designer", "devloop"],
+      "designer": ["devloop", "pm"],
+      "devloop": ["codereview", "qa"],
+      "codereview": ["devloop", "qa"],
+      "qa": ["devloop", "pm"],
+      "automation": ["devloop", "qa"]
+    }
+  }
+}
