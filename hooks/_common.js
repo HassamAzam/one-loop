@@ -290,7 +290,14 @@ function readToken() {
     const lines = fs.readFileSync(path.join(ONELOOP, '.env'), 'utf8').split('\n');
     for (const key of ['GITLAB_READ_TOKEN=', 'GITLAB_TOKEN=']) {
       for (const line of lines) {
-        if (line.startsWith(key)) return line.slice(key.length).trim();
+        if (!line.startsWith(key)) continue;
+        const val = line.slice(key.length).trim();
+        // A DECLARED-BUT-EMPTY line must not end the search. GITLAB_READ_TOKEN
+        // is optional and ships blank in .env.example, so returning '' here
+        // short-circuited the fallback to GITLAB_TOKEN and left the guard with
+        // no credential at all -- which, failing closed, silently blocked every
+        // label swap with "cannot verify this label change". Keep looking.
+        if (val) return val;
       }
     }
   } catch (_) { /* no .env -- caller handles null */ }

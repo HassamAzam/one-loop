@@ -125,6 +125,26 @@ if command -v sqlite3 >/dev/null 2>&1; then
   # Fixture amounts are DERIVED from config/budgets.json, never hardcoded:
   # raising a ceiling used to leave these tests seeded below the new threshold,
   # so they silently stopped exercising the gate they were written for.
+  # Regression: a DECLARED-BUT-EMPTY optional key in .env must not end the
+  # token search. GITLAB_READ_TOKEN ships blank, and readToken() returning ''
+  # for it short-circuited the fallback to GITLAB_TOKEN, leaving the guard with
+  # no credential — so every label swap failed closed with "cannot verify this
+  # label change" and the fleet could not move a single ticket.
+  printf 'GITLAB_READ_TOKEN=\nGITLAB_TOKEN=sentinel-token-value\n' > "$SANDBOX/.env"
+  TOKFOUND=$(ONELOOP_HOME="$SANDBOX" node -e "
+    const C = require('$ROOT/hooks/_common.js');
+    const fs = require('fs');
+    const src = fs.readFileSync('$ROOT/hooks/_common.js','utf8');
+    const m = src.match(/function readToken\(\)[\s\S]*?\n\}/)[0];
+    const ONELOOP = process.env.ONELOOP_HOME, path = require('path');
+    eval(m); console.log(readToken() || 'NULL');
+  " 2>/dev/null)
+  case "$TOKFOUND" in
+    sentinel-token-value) ok "blank optional token key falls through to GITLAB_TOKEN";;
+    *) bad "blank optional token key falls through to GITLAB_TOKEN (got '$TOKFOUND')";;
+  esac
+  rm -f "$SANDBOX/.env"
+
   QA_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.qa.window_tokens)")
   DEV_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.devloop.window_tokens)")
   FLEET_CAP=$(node -e "console.log(require('$ROOT/config/budgets.json').window_tokens)")
