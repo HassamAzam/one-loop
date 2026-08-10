@@ -9,12 +9,13 @@
 // auto-resolves silently (the dashboard keeps the history).
 //
 // Rules: stuck_in_progress>4h, stale_review>12h, merge_wait>12h,
-// deploy_wait>24h, gate_pending>4h, maintenance unresolved, budget80,
-// loop_dead (heartbeat older than 2x the loop's expected schedule).
+// deploy_wait>24h, gate_pending>4h, maintenance unresolved, quota80,
+// quota_park, loop_dead (heartbeat older than 2x the loop's expected schedule).
 //
 // Runs inside dashboard/server.ts (setInterval). Standalone (for testing):
 //   npx tsx dashboard/blockers.ts --once
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { db, rows, ROOT, loadEnv, readJson, parseTs } from './db';
 
@@ -50,7 +51,8 @@ interface Humans {
 function firings(): Firing[] {
   // Re-read configs each sweep so edits (Slack IDs, budget tuning) apply live.
   const humans = readJson<Humans>(path.join(ROOT, 'config', 'humans.json'), {});
-  const budgets = readJson<Record<string, number>>(path.join(ROOT, 'config', 'budgets.json'), {});
+  // config/budgets.json is the QUOTA budget: token ceilings + reserve, not USD.
+  const budgets = readJson<Record<string, any>>(path.join(ROOT, 'config', 'budgets.json'), {});
   const out: Firing[] = [];
   const has = (t: { labels: string }, l: string) => t.labels.split(',').includes(l);
 
@@ -91,21 +93,51 @@ function firings(): Firing[] {
     out.push({ rule: 'maintenance', key: `${e.loop}:${e.ticket}`, mention: [humans.deploy, humans.owner],
       msg: `${e.loop} hit the under-maintenance page on #${e.ticket} and exhausted its 5-min retry` });
 
-  // budget80 — per loop, from finalized session_end costs (same source as budget_gate.py).
-  let totalToday = 0;
-  for (const s of rows<{ loop: string; usd: number }>(
-    `SELECT loop, ROUND(SUM(cost_usd), 2) usd FROM events
-     WHERE cost_usd IS NOT NULL AND date(ts) = date('now', 'localtime') GROUP BY loop`)) {
-    totalToday += s.usd;
-    if (budgets[s.loop] && s.usd >= 0.8 * budgets[s.loop])
-      out.push({ rule: 'budget80', key: s.loop, mention: [humans.owner],
-        msg: `${s.loop} at $${s.usd} of $${budgets[s.loop]} daily budget (${Math.round(100 * s.usd / budgets[s.loop])}%)` });
+  // ---- subscription quota, NOT dollars. On a Max plan the shared 5h/7d usage
+  // windows are the constraint; the numbers below are weighted tokens (see
+  // config/budgets.json). SessionStart hook refuses at 100%; we warn at warn_pct.
+  const winHours = Number(budgets.window_hours) || 5;
+  const warnFrac = (Number(budgets.warn_pct) || 80) / 100;
+  const fleetWinCap = Number(process.env.ONELOOP_WINDOW_TOKENS) || Number(budgets.window_tokens) || 4e6;
+  const fleetDayCap = Number(process.env.ONELOOP_DAY_TOKENS) || Number(budgets.day_tokens) || 12e6;
+  const loopCaps = (budgets.loops || {}) as Record<string, { window_tokens?: number; day_tokens?: number }>;
+  const tok = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : Math.round(n / 1e3) + 'k');
+
+  const winRows = rows<{ loop: string; w: number }>(
+    `SELECT loop, COALESCE(SUM(weighted_tokens), 0) w FROM quota_usage
+     WHERE ts > strftime('%Y-%m-%dT%H:%M:%fZ','now',?) GROUP BY loop`, `-${winHours} hours`);
+  let fleetWin = 0;
+  for (const s of winRows) {
+    fleetWin += s.w;
+    const cap = Number(loopCaps[s.loop]?.window_tokens) || 0;
+    if (cap && s.w >= warnFrac * cap)
+      out.push({ rule: 'quota80', key: `${s.loop}:window`, mention: [humans.owner],
+        msg: `${s.loop} at ${tok(s.w)} of ${tok(cap)} weighted tokens in its ${winHours}h share ` +
+          `(${Math.round(100 * s.w / cap)}%)` });
   }
-  // budget80 — global daily cap (SessionStart hook refuses at 100%; we warn at 80%).
-  const cap = Number(process.env.ONELOOP_DAILY_CAP_USD ?? 25);
-  if (cap > 0 && totalToday >= 0.8 * cap)
-    out.push({ rule: 'budget80', key: 'global', mention: [humans.owner],
-      msg: `global spend at $${totalToday.toFixed(2)} of $${cap} daily cap (${Math.round(100 * totalToday / cap)}%)` });
+  if (fleetWinCap > 0 && fleetWin >= warnFrac * fleetWinCap)
+    out.push({ rule: 'quota80', key: 'fleet:window', mention: [humans.owner],
+      msg: `fleet at ${tok(fleetWin)} of ${tok(fleetWinCap)} weighted tokens in the rolling ` +
+        `${winHours}h window (${Math.round(100 * fleetWin / fleetWinCap)}%) — the rest of that ` +
+        'window is shared with your own interactive Claude Code' });
+
+  const fleetDay = rows<{ w: number }>(
+    `SELECT COALESCE(SUM(weighted_tokens), 0) w FROM quota_usage
+     WHERE date(ts, 'localtime') = date('now', 'localtime')`)[0]?.w ?? 0;
+  if (fleetDayCap > 0 && fleetDay >= warnFrac * fleetDayCap)
+    out.push({ rule: 'quota80', key: 'fleet:day', mention: [humans.owner],
+      msg: `fleet at ${tok(fleetDay)} of ${tok(fleetDayCap)} weighted tokens today ` +
+        `(${Math.round(100 * fleetDay / fleetDayCap)}%)` });
+
+  // ---- the fleet actually tripped a subscription limit and parked itself.
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'PAUSE-QUOTA'), 'utf8'));
+    const until = Date.parse(p.until);
+    if (Number.isFinite(until) && until > Date.now())
+      out.push({ rule: 'quota_park', key: String(p.kind || 'rate_limit'), mention: [humans.owner],
+        msg: `Claude subscription usage limit hit (${p.kind}); One Loop parked itself until ` +
+          `${p.until}. It resumes on its own — no action needed unless you want the window back sooner.` });
+  } catch { /* no park file — normal */ }
 
   // loop_dead — heartbeat older than 2x the loop's expected schedule.
   for (const h of rows<{ loop: string; last_run: string | null }>('SELECT * FROM heartbeats')) {

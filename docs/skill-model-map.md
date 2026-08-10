@@ -16,8 +16,8 @@ Every loop iteration is a **fresh Agent SDK session**, and each session is eithe
   judgment. Compaction is blocked outright on scans: a poll that hits auto-compact is
   malfunctioning, and it is cheaper to end the iteration and restart fresh next tick.
 - **Heavy tier — per-loop, defaulting to `claude-opus-5`.** The worker sessions that actually
-  design, code, review, test, or supervise. These load the vendored skills and carry the token
-  budget, so this is the knob worth tuning per loop.
+  design, code, review, test, or supervise. These load the vendored skills and consume nearly all of
+  the fleet's subscription-window token allowance, so this is the knob worth tuning per loop.
 
 ## Per-loop heavy tiers
 
@@ -32,7 +32,7 @@ Every loop iteration is a **fresh Agent SDK session**, and each session is eithe
 | orchestrator | **opus** | Monitor-only (never in the control path): cross-checks the runner's pre-digested SQLite summary against GitLab and writes the fleet report every 180 min. Low frequency, high synthesis. | none (report-writing only) |
 
 Dev/QA/automation heavy tiers are **starting guesses** — the execution plan flags them for revisit
-against week-1 spend data from the dashboard, alongside the per-loop numbers in `budgets.json`.
+against week-1 token data from the dashboard, alongside the per-loop shares in `budgets.json`.
 
 ## The contract with `config/models.json`
 

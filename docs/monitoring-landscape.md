@@ -2,7 +2,7 @@
 
 Survey (2026-08) of open-source observability and token-monitoring tools relevant to the One Loop
 fleet. Context: phase 1 already gives us a SQLite event log written by hooks and the localhost:5050
-dashboard; the daily budget hook enforces spend. Phase 2 is about *depth* — per-iteration traces,
+dashboard; the SessionStart quota hook enforces the fleet's share of the Max subscription's usage windows (weighted tokens, not dollars). Phase 2 is about *depth* — per-iteration traces,
 tool-call timelines, cross-loop cost attribution — without adding a SaaS dependency. Two facts
 shape every verdict below: the Agent SDK runs the Claude Code CLI as a child process, and that CLI
 has **OpenTelemetry instrumentation built in** (spans per model request and tool execution, token
@@ -81,13 +81,16 @@ and prints daily/monthly/per-session/5-hour-block cost with per-model and cache-
 forecasting in a terminal. Because every One Loop iteration *is* a Claude Code session on this
 machine, these tools audit the fleet's spend today with zero integration.
 
-**Fit: immediate but shallow.** No traces, no tool-call visibility, and 5-hour-block framing
-targets subscription plans rather than API budgets — but as an independent cross-check on our own
-SQLite cost log (and on the $25/day budget hook), it is free verification. Effort: none.
+**Fit: immediate but shallow.** No traces and no tool-call visibility — but the 5-hour-block
+framing targets subscription plans, which is exactly our constraint, so it is a useful independent
+cross-check on the `quota_usage` ledger and the quota hook. Caveat: its blocks are reconstructed
+from local transcript timestamps floored to the UTC hour, so they can be offset from Anthropic's
+real window, and its cost figures are list-rate estimates that are not billed on a subscription.
+Use it for relative burn, never as absolute limit proximity. Effort: none.
 
 ## Recommendation (ranked)
 
-1. **Now (phase 1.5):** adopt `ccusage` as a zero-effort spend cross-check against the SQLite log.
+1. **Now (phase 1.5):** adopt `ccusage` as a zero-effort burn cross-check against the `quota_usage` ledger.
 2. **Phase 2 backbone:** turn on the CLI's built-in OTel exporter fleet-wide; sink to **OpenObserve**
    (one binary on the stage server) — or to the existing **New Relic** account if we prefer zero new
    services.

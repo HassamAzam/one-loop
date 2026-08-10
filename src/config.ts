@@ -26,13 +26,47 @@ export const GITLAB_PROJECT = process.env.GITLAB_PROJECT ?? 'arbisoft/erp';
  * COMPLETE session env — the TS SDK env option replaces, never merges.
  * Only PATH/HOME/LANG plus the ONELOOP_* role variables added per-session
  * by run-iteration.ts. No tokens, ever.
+ *
+ * AUTH: this fleet runs on a Claude Max subscription, so the session env must
+ * carry NO metered-billing credential. ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN
+ * / CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY} all outrank subscription OAuth in
+ * Claude Code's credential order, and in headless (-p / SDK) mode a detected
+ * API key is used silently with no prompt. Building the env from scratch (never
+ * spreading process.env) is the structural guarantee; the delete loop below is
+ * belt-and-braces in case someone later adds a spread. Note an EMPTY string is
+ * NOT safe — it still occupies its precedence slot — so we delete the keys.
+ *
+ * The one auth var we DO forward is CLAUDE_CODE_OAUTH_TOKEN when present: it is
+ * the documented subscription credential for scripted/headless runs
+ * (`claude setup-token`). Without it, sessions fall back to the machine's
+ * `claude login` keychain credential, which also bills to the subscription.
+ * We never log or print either one.
+ *
+ * CLAUDE_CODE_DISABLE_1M_CONTEXT=1: the 1M-token context window is an
+ * entitlement that consumes purchased usage credits even when subscription
+ * allowance remains — a real charge. Off by default for the whole fleet;
+ * set ONELOOP_ALLOW_1M_CONTEXT=1 to opt back in.
  */
-export const BASE_ENV: Record<string, string> = {
-  PATH: process.env.ONELOOP_SESSION_PATH
-    ?? '/opt/homebrew/opt/node@20/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
-  HOME: process.env.HOME ?? '',
-  LANG: 'en_US.UTF-8',
-};
+const AUTH_VARS_NEVER_FORWARDED = [
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+] as const;
+
+function buildBaseEnv(): Record<string, string> {
+  const env: Record<string, string> = {
+    PATH: process.env.ONELOOP_SESSION_PATH
+      ?? '/opt/homebrew/opt/node@20/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+    HOME: process.env.HOME ?? '',
+    LANG: 'en_US.UTF-8',
+  };
+  if (process.env.ONELOOP_ALLOW_1M_CONTEXT !== '1') env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
+  const oauth = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (typeof oauth === 'string' && oauth.trim() !== '') env.CLAUDE_CODE_OAUTH_TOKEN = oauth;
+  for (const v of AUTH_VARS_NEVER_FORWARDED) delete env[v];
+  return env;
+}
+
+export const BASE_ENV: Record<string, string> = buildBaseEnv();
 
 /**
  * MCP servers mounted into agent sessions. GitLab only — deliberately no
@@ -103,7 +137,8 @@ export interface LabelsConfig {
 
 export const modelsConfig = (): ModelsConfig => readJson<ModelsConfig>('config/models.json');
 export const labelsConfig = (): LabelsConfig => readJson<LabelsConfig>('config/labels.json');
-export const budgetsConfig = (): Record<string, number> => readJson('config/budgets.json');
+/** config/budgets.json — QUOTA budget (tokens/windows). Parsed by src/lib/quota.ts. */
+export const budgetsConfig = (): Record<string, unknown> => readJson('config/budgets.json');
 export const skillMap = (): Record<string, string[]> => readJson('config/skill-map.json');
 
 /** Resolve the model id for a loop + phase. Scans always ride the scan tier. */
@@ -116,16 +151,15 @@ export function resolveModel(loop: LoopName, phase: 'scan' | 'worker'): string {
   return cfg.tiers[tier] ?? cfg.tiers.heavy;
 }
 
-/** Global daily cap in USD (config _total, overridable by env). */
-export function dailyCapUsd(): number {
-  const env = Number(process.env.ONELOOP_DAILY_CAP_USD);
-  if (Number.isFinite(env) && env > 0) return env;
+/**
+ * ESTIMATE ONLY. On a Max/Pro subscription this is not a bill and gates
+ * nothing — `total_cost_usd` is computed locally from token counts at API
+ * list rates and, per Anthropic, "isn't relevant for billing purposes" for
+ * subscribers. Kept solely so the dashboard can render a familiar secondary
+ * figure. The real gate is src/lib/quota.ts.
+ */
+export function usdEstimateCap(): number {
   const b = budgetsConfig();
-  return Number(b._total) > 0 ? Number(b._total) : 25;
-}
-
-/** Per-loop daily budget in USD (null = unbudgeted). */
-export function loopBudgetUsd(loop: LoopName): number | null {
-  const b = budgetsConfig();
-  return Number.isFinite(Number(b[loop])) ? Number(b[loop]) : null;
+  const v = Number(b.usd_cap_estimate);
+  return Number.isFinite(v) && v > 0 ? v : 40;
 }

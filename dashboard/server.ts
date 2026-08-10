@@ -157,99 +157,213 @@ function runningSessions() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Subscription quota (config/budgets.json). Dollars are NOT the constraint on
+// a Max subscription — the shared 5h/7d usage windows are. Mirrors the parsing
+// in src/lib/quota.ts; kept local so the dashboard stays standalone.
+// ---------------------------------------------------------------------------
+
+interface QuotaCfg {
+  weights: { input: number; output: number; cache_creation: number; cache_read: number };
+  window_hours: number; window_tokens: number; day_tokens: number; warn_pct: number;
+  reserve: { pause_at_five_hour_pct: number; pause_at_seven_day_pct: number; signal_max_age_min: number };
+  loops: Record<string, { window_tokens?: number; day_tokens?: number }>;
+  usd_cap_estimate: number;
+}
+
+const QUOTA_DEFAULTS: QuotaCfg = {
+  weights: { input: 1, output: 5, cache_creation: 1.25, cache_read: 0.1 },
+  window_hours: 5, window_tokens: 4e6, day_tokens: 12e6, warn_pct: 80,
+  reserve: { pause_at_five_hour_pct: 70, pause_at_seven_day_pct: 70, signal_max_age_min: 90 },
+  loops: {}, usd_cap_estimate: 40,
+};
+
+function quotaCfg(): QuotaCfg {
+  const raw = readJson<Partial<QuotaCfg> & Record<string, any>>(
+    path.join(ROOT, 'config', 'budgets.json'), {});
+  const n = (v: unknown, d: number) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
+  return {
+    weights: { ...QUOTA_DEFAULTS.weights, ...(raw.weights || {}) },
+    window_hours: n(raw.window_hours, QUOTA_DEFAULTS.window_hours) || QUOTA_DEFAULTS.window_hours,
+    window_tokens: n(process.env.ONELOOP_WINDOW_TOKENS, n(raw.window_tokens, QUOTA_DEFAULTS.window_tokens)),
+    day_tokens: n(process.env.ONELOOP_DAY_TOKENS, n(raw.day_tokens, QUOTA_DEFAULTS.day_tokens)),
+    warn_pct: n(raw.warn_pct, QUOTA_DEFAULTS.warn_pct),
+    reserve: { ...QUOTA_DEFAULTS.reserve, ...(raw.reserve || {}) },
+    loops: raw.loops || {},
+    usd_cap_estimate: n(raw.usd_cap_estimate, QUOTA_DEFAULTS.usd_cap_estimate),
+  };
+}
+
+/** Harvested status-line `rate_limits` snapshot — the ONLY account-wide signal
+ *  (fleet + human). Interactive sessions only; absent unless the harvester in
+ *  the README is installed. Missing => the pane says so rather than lying. */
+function accountSignal(cfg: QuotaCfg) {
+  const p = process.env.ONELOOP_RATELIMIT_SIGNAL
+    || path.join(process.env.HOME || '', '.claude', 'state', 'ratelimit.json');
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const rl = raw?.rate_limits ?? raw;
+    if (!rl?.five_hour && !rl?.seven_day) return null;
+    const capturedMs = Number(raw?.captured_at_ms)
+      || (Number(raw?.captured_at) ? Number(raw.captured_at) * 1000 : 0);
+    const ageMin = capturedMs ? Math.round((Date.now() - capturedMs) / 60000) : null;
+    return {
+      path: p,
+      age_min: ageMin,
+      stale: ageMin !== null && ageMin > cfg.reserve.signal_max_age_min,
+      five_hour_pct: Number(rl?.five_hour?.used_percentage) || null,
+      five_hour_resets_at: Number(rl?.five_hour?.resets_at) || null,
+      seven_day_pct: Number(rl?.seven_day?.used_percentage) || null,
+      seven_day_resets_at: Number(rl?.seven_day?.resets_at) || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function quotaPauseState() {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(ROOT, 'state', 'PAUSE-QUOTA'), 'utf8'));
+    const until = Date.parse(p.until);
+    if (!Number.isFinite(until) || until <= Date.now()) return null;
+    return { until: p.until, kind: p.kind, reason: p.reason, in_s: Math.round((until - Date.now()) / 1000) };
+  } catch {
+    return null;
+  }
+}
+
 function usage() {
   const days = lastNDays(7);
-  const budgets = readJson<Record<string, number>>(path.join(ROOT, 'config', 'budgets.json'), {});
+  const cfg = quotaCfg();
+  const winSince = `-${cfg.window_hours} hours`;
 
-  // --- Per-AGENT token usage today (headline requirement). Tokens live only
-  // in the sessions table; COALESCE(agent, loop:kind, loop) is the identity.
+  // --- HEADLINE: fleet consumption of the shared subscription windows.
+  const winTotal = row<{ w: number }>(
+    `SELECT COALESCE(SUM(weighted_tokens), 0) w FROM quota_usage
+     WHERE ts > strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, winSince)?.w ?? 0;
+  const dayTotal = row<{ w: number; usd: number }>(
+    `SELECT COALESCE(SUM(weighted_tokens), 0) w, COALESCE(SUM(cost_usd_estimate), 0) usd
+     FROM quota_usage WHERE date(ts, 'localtime') = date('now', 'localtime')`)
+    ?? { w: 0, usd: 0 };
+
+  const qWin = new Map(rows<{ loop: string; w: number; inp: number; out: number; cr: number; cw: number }>(
+    `SELECT loop, COALESCE(SUM(weighted_tokens),0) w, COALESCE(SUM(input_tokens),0) inp,
+            COALESCE(SUM(output_tokens),0) out, COALESCE(SUM(cache_read_tokens),0) cr,
+            COALESCE(SUM(cache_creation_tokens),0) cw
+     FROM quota_usage WHERE ts > strftime('%Y-%m-%dT%H:%M:%fZ','now',?) GROUP BY loop`, winSince)
+    .map((r) => [r.loop, r]));
+  const qDay = new Map(rows<{ loop: string; w: number; usd: number }>(
+    `SELECT loop, COALESCE(SUM(weighted_tokens),0) w, COALESCE(SUM(cost_usd_estimate),0) usd
+     FROM quota_usage WHERE date(ts, 'localtime') = date('now','localtime') GROUP BY loop`)
+    .map((r) => [r.loop, r]));
+
+  const pct = (used: number, cap: number) => (cap > 0 ? Math.round((100 * used) / cap) : null);
+
+  // --- Per-AGENT usage today, straight off the same quota ledger the gate
+  // reads (loop:kind is the agent identity there). Ordered by WEIGHTED tokens,
+  // because that — not dollars — is what consumes the subscription window.
   const agentsToday = rows<{
-    agent: string; loop: string; sessions: number; input: number; output: number;
-    cache_read: number; cache_write: number; cost: number; models: string;
+    agent: string; loop: string; sessions: number; weighted: number; input: number;
+    output: number; cache_read: number; cache_write: number; usd_est: number; models: string;
   }>(`
-    SELECT COALESCE(agent, CASE WHEN kind IS NOT NULL THEN loop || ':' || kind ELSE loop END) AS agent,
+    SELECT CASE WHEN kind IS NOT NULL THEN loop || ':' || kind ELSE loop END AS agent,
            loop,
            COUNT(*) AS sessions,
-           COALESCE(SUM(input_tokens), 0)          AS input,
-           COALESCE(SUM(output_tokens), 0)         AS output,
-           COALESCE(SUM(cache_read_tokens), 0)     AS cache_read,
-           COALESCE(SUM(cache_creation_tokens), 0) AS cache_write,
-           ROUND(COALESCE(SUM(cost_usd), 0), 4)    AS cost,
-           GROUP_CONCAT(DISTINCT model)            AS models
-    FROM sessions
-    WHERE date(started_at) = date('now', 'localtime')
-    GROUP BY 1 ORDER BY cost DESC`);
+           ROUND(COALESCE(SUM(weighted_tokens), 0))     AS weighted,
+           COALESCE(SUM(input_tokens), 0)               AS input,
+           COALESCE(SUM(output_tokens), 0)              AS output,
+           COALESCE(SUM(cache_read_tokens), 0)          AS cache_read,
+           COALESCE(SUM(cache_creation_tokens), 0)      AS cache_write,
+           ROUND(COALESCE(SUM(cost_usd_estimate), 0), 4) AS usd_est,
+           GROUP_CONCAT(DISTINCT model)                 AS models
+    FROM quota_usage
+    WHERE date(ts, 'localtime') = date('now', 'localtime')
+    GROUP BY 1 ORDER BY weighted DESC`);
 
-  // --- 7-day series per agent for the canvas sparklines.
-  const series = rows<{ agent: string; day: string; tokens: number; cost: number }>(`
-    SELECT COALESCE(agent, CASE WHEN kind IS NOT NULL THEN loop || ':' || kind ELSE loop END) AS agent,
-           date(started_at) AS day,
-           COALESCE(SUM(input_tokens + output_tokens), 0) AS tokens,
-           ROUND(COALESCE(SUM(cost_usd), 0), 4)           AS cost
-    FROM sessions
-    WHERE started_at > datetime('now', '-7 days')
+  // --- 7-day weighted-token series per agent for the canvas sparklines.
+  const series = rows<{ agent: string; day: string; weighted: number }>(`
+    SELECT CASE WHEN kind IS NOT NULL THEN loop || ':' || kind ELSE loop END AS agent,
+           date(ts, 'localtime') AS day,
+           ROUND(COALESCE(SUM(weighted_tokens), 0)) AS weighted
+    FROM quota_usage
+    WHERE ts > strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')
     GROUP BY 1, 2`);
-  const byAgentDay = new Map<string, Map<string, { tokens: number; cost: number }>>();
+  const byAgentDay = new Map<string, Map<string, number>>();
   for (const r of series) {
     if (!byAgentDay.has(r.agent)) byAgentDay.set(r.agent, new Map());
-    byAgentDay.get(r.agent)!.set(r.day, { tokens: r.tokens, cost: r.cost });
+    byAgentDay.get(r.agent)!.set(r.day, r.weighted);
   }
 
-  // Agent list = union(today, last 7 days), today's ordering (by cost) first.
   const agentNames = [...new Set([...agentsToday.map((a) => a.agent), ...byAgentDay.keys()])];
   const agents = agentNames.map((name) => {
     const today = agentsToday.find((a) => a.agent === name);
-    const dayMap = byAgentDay.get(name) || new Map();
+    const dayMap = byAgentDay.get(name) || new Map<string, number>();
     return {
       agent: name,
       loop: today?.loop || name.split(':')[0],
       models: today?.models || '',
       sessions: today?.sessions || 0,
+      weighted: today?.weighted || 0,
       input: today?.input || 0,
       output: today?.output || 0,
       cache_read: today?.cache_read || 0,
       cache_write: today?.cache_write || 0,
-      cost: today?.cost || 0,
-      spark_tokens: days.map((d) => dayMap.get(d)?.tokens ?? 0),
-      spark_cost: days.map((d) => +(dayMap.get(d)?.cost ?? 0).toFixed(4)),
+      usd_est: today?.usd_est || 0,
+      spark_tokens: days.map((d) => dayMap.get(d) ?? 0),
     };
-  }).sort((a, b) => b.cost - a.cost || b.input + b.output - (a.input + a.output));
+  }).sort((a, b) => b.weighted - a.weighted);
 
-  // --- Per-LOOP: finalized cost from events (source of truth: session_end
-  // rows carry total_cost_usd) + live cost of still-running sessions (their
-  // cost is NOT yet in events, so no double count).
-  const finalized = new Map(rows<{ loop: string; usd: number }>(`
-    SELECT loop, ROUND(SUM(cost_usd), 2) AS usd FROM events
-    WHERE cost_usd IS NOT NULL AND date(ts) = date('now', 'localtime')
-    GROUP BY loop`).map((r) => [r.loop, r.usd]));
-  const live = new Map(rows<{ loop: string; usd: number }>(`
-    SELECT loop, ROUND(SUM(cost_usd), 2) AS usd FROM sessions
-    WHERE ended_at IS NULL GROUP BY loop`).map((r) => [r.loop, r.usd]));
-  const tokensByLoop = new Map(rows<{ loop: string; input: number; output: number }>(`
-    SELECT loop, COALESCE(SUM(input_tokens), 0) input, COALESCE(SUM(output_tokens), 0) output
-    FROM sessions WHERE date(started_at) = date('now', 'localtime') GROUP BY loop`)
-    .map((r) => [r.loop, r]));
-
-  const loopNames = [...new Set([...finalized.keys(), ...live.keys(), ...tokensByLoop.keys(),
-    ...Object.keys(budgets)])];
+  // --- Per-LOOP against its slice of the window/day allowance.
+  const loopNames = [...new Set([...qWin.keys(), ...qDay.keys(), ...Object.keys(cfg.loops)])];
   const loops = loopNames.map((loop) => {
-    const usd = +(((finalized.get(loop) || 0) + (live.get(loop) || 0)).toFixed(2));
-    const budget = budgets[loop] ?? null;
+    const w = qWin.get(loop);
+    const d = qDay.get(loop);
+    const caps = cfg.loops[loop] || {};
+    const winCap = Number(caps.window_tokens) || null;
+    const dayCap = Number(caps.day_tokens) || null;
     return {
-      loop, usd, budget,
-      input: tokensByLoop.get(loop)?.input || 0,
-      output: tokensByLoop.get(loop)?.output || 0,
-      pct: budget ? Math.round((100 * usd) / budget) : null,
+      loop,
+      window: Math.round(w?.w || 0),
+      day: Math.round(d?.w || 0),
+      window_cap: winCap,
+      day_cap: dayCap,
+      window_pct: winCap ? pct(w?.w || 0, winCap) : null,
+      day_pct: dayCap ? pct(d?.w || 0, dayCap) : null,
+      input: w?.inp || 0,
+      output: w?.out || 0,
+      cache_read: w?.cr || 0,
+      cache_write: w?.cw || 0,
+      usd_est: +((d?.usd || 0).toFixed(2)),
     };
-  }).sort((a, b) => b.usd - a.usd);
+  }).sort((a, b) => b.window - a.window || b.day - a.day);
 
-  const totalUsd = +loops.reduce((s, l) => s + l.usd, 0).toFixed(2);
-  const cap = Number(process.env.ONELOOP_DAILY_CAP_USD ?? 25);
+  const sig = accountSignal(cfg);
   return {
-    days, agents, loops,
-    total_usd: totalUsd,
-    global_cap: cap,
-    global_pct: cap ? Math.round((100 * totalUsd) / cap) : null,
+    days,
+    agents,
+    loops,
+    // Everything below is the SUBSCRIPTION reality; usd_* is a labelled estimate.
+    window: {
+      hours: cfg.window_hours,
+      used: Math.round(winTotal),
+      cap: cfg.window_tokens,
+      pct: pct(winTotal, cfg.window_tokens),
+      reserve_pct: cfg.reserve.pause_at_five_hour_pct,
+      warn_pct: cfg.warn_pct,
+      // Rolling window: the oldest burn currently counted ages out at this time.
+      rolls_off_at: row<{ t: string }>(
+        `SELECT MIN(ts) t FROM quota_usage
+         WHERE ts > strftime('%Y-%m-%dT%H:%M:%fZ','now',?)`, winSince)?.t ?? null,
+    },
+    day: {
+      used: Math.round(dayTotal.w),
+      cap: cfg.day_tokens,
+      pct: pct(dayTotal.w, cfg.day_tokens),
+    },
+    account: sig,                                  // null when no harvester installed
+    quota_pause: quotaPauseState(),
+    usd_estimate_today: +((dayTotal.usd || 0).toFixed(2)),
+    usd_cap_estimate: cfg.usd_cap_estimate,
   };
 }
 

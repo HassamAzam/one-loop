@@ -40,13 +40,30 @@
   .usagehdr{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px}
   .capline{font-size:12px}
   .barcell{width:130px}
-  .barwrap{background:var(--line2);border-radius:3px;height:8px;width:120px;overflow:hidden}
+  .barwrap{display:inline-block;vertical-align:middle;background:var(--line2);border-radius:3px;
+           height:8px;width:120px;overflow:hidden}
   .bar{height:8px;border-radius:3px;background:var(--blue)}
   .bar.warn{background:var(--amber)} .bar.over{background:var(--red)}
   canvas.spark{display:block}
   .agentname{color:var(--fg);font-weight:700}
-  .cols{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+  /* min-width:0 lets a grid child actually shrink so its table can scroll
+     inside the pane instead of blowing the column out. */
+  .cols{display:grid;grid-template-columns:2fr 1.3fr;gap:16px}
+  .cols > div{min-width:0;overflow-x:auto}
   @media (max-width:900px){.cols{grid-template-columns:1fr}}
+  /* quota meters: window / day / account-wide */
+  .meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;
+          margin:4px 0 12px}
+  .meter{border:1px solid var(--line2);border-radius:6px;padding:8px 10px;background:#12171f}
+  .meter .mt{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+  .meter .mv{font-size:18px;font-weight:700;margin:2px 0 5px}
+  .track{position:relative;background:var(--line2);border-radius:3px;height:10px;overflow:hidden}
+  .track .fill{height:10px;border-radius:3px;background:var(--green)}
+  .track .fill.warn{background:var(--amber)} .track .fill.over{background:var(--red)}
+  /* the reserve line: everything right of it belongs to Hassam, not the fleet */
+  .track .resv{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--blue)}
+  .meter .ms{color:var(--muted);font-size:11px;margin-top:4px}
+  .estimate{color:var(--muted);font-size:11px}
   .kv{color:var(--muted);font-size:11px;margin-top:6px}
   a{color:var(--blue);text-decoration:none}
 </style>
@@ -55,34 +72,38 @@
 <div id="banner"></div>
 
 <div class="grid">
-  <!-- HEADLINE: per-agent token accounting -->
+  <!-- HEADLINE: subscription window consumption -->
   <div class="pane wide" id="usagepane">
     <div class="usagehdr">
-      <h2>Token usage today — per agent</h2>
+      <h2>Subscription quota — fleet consumption vs reserve</h2>
       <div class="capline" id="capline"></div>
     </div>
+    <div id="quotameters" class="meters"></div>
     <div class="cols">
       <div>
+        <h2 style="margin-top:10px">Tokens today — per agent</h2>
         <table>
           <thead><tr>
-            <th>agent</th><th class="num">sessions</th><th class="num">input</th>
-            <th class="num">output</th><th class="num">cache r/w</th><th class="num">cost</th>
-            <th class="barcell">share of spend</th><th>7-day tokens</th>
+            <th>agent</th><th class="num">sessions</th><th class="num">weighted</th>
+            <th class="num">input</th><th class="num">output</th><th class="num">cache r/w</th>
+            <th class="barcell">share of window burn</th><th>7-day weighted</th>
           </tr></thead>
           <tbody id="agents"></tbody>
         </table>
       </div>
       <div>
-        <h2>Per loop vs budget</h2>
+        <h2 style="margin-top:10px">Per loop vs its share</h2>
         <table>
           <thead><tr>
-            <th>loop</th><th class="num">in</th><th class="num">out</th>
-            <th class="num">cost</th><th class="num">budget</th><th class="barcell">used</th>
+            <th>loop</th><th class="num">window</th><th class="barcell">of share</th>
+            <th class="num">today</th><th class="barcell">of share</th>
           </tr></thead>
           <tbody id="loops"></tbody>
         </table>
-        <div class="kv">cost = finalized session_end costs (events) + live cost of running
-          sessions. Token figures come from the sessions table.</div>
+        <div class="kv" id="usdline"></div>
+        <div class="kv">Weighted tokens = input&times;1 + output&times;5 + cache-write&times;1.25 +
+          cache-read&times;0.1 (config/budgets.json). Dollars are <b>not</b> the constraint on a
+          Max subscription &mdash; the shared 5h/7d usage windows are.</div>
       </div>
     </div>
   </div>
@@ -93,7 +114,7 @@
     <table>
       <thead><tr>
         <th>session</th><th>agent</th><th>ticket</th><th>model</th><th class="num">turns</th>
-        <th class="num">in</th><th class="num">out</th><th class="num">cost</th>
+        <th class="num">in</th><th class="num">out</th><th class="num">est $</th>
         <th>current tool</th><th class="num">elapsed</th>
       </tr></thead>
       <tbody id="sess"></tbody>
@@ -182,49 +203,111 @@ function meter(pct, width) {
           </div><span class="${col}" style="font-size:11px">${pct}%</span>`;
 }
 
+// --- quota gauge: big % + bar, with the reserve line marked. `used`/`cap` are
+// optional (the account-wide signal gives a percentage and nothing else).
+function gauge(title, used, cap, pct, reservePct, sub) {
+  const p = (pct === null || pct === undefined || isNaN(pct)) ? null : Math.round(pct);
+  const over = p !== null && reservePct !== null && reservePct !== undefined && p >= reservePct;
+  const cls = p === null ? '' : (p >= 100 || over) ? 'over' : p >= 80 ? 'warn' : '';
+  const col = p === null ? 'muted' : (p >= 100 || over) ? 'red' : p >= 80 ? 'amber' : 'green';
+  const bar = `<div class="track"><div class="fill ${cls}" style="width:${Math.min(100, Math.max(0, p || 0))}%"></div>` +
+    (reservePct ? `<div class="resv" style="left:${Math.min(100, reservePct)}%" title="reserve line — the fleet stands down here"></div>` : '') +
+    '</div>';
+  const val = p === null ? '—' : p + '%';
+  const detail = (used !== null && used !== undefined && cap)
+    ? `<span class="muted"> · ${fmt(used)} / ${fmt(cap)} weighted</span>` : '';
+  return `<div class="meter"><div class="mt">${esc(title)}</div>
+            <div class="mv ${col}">${val}${detail}</div>${bar}
+            <div class="ms">${esc(sub || '')}</div></div>`;
+}
+
+const countdown = s => {
+  s = Math.max(0, Number(s) || 0);
+  if (s < 90) return Math.round(s) + 's';
+  if (s < 5400) return Math.round(s / 60) + 'm';
+  return (s / 3600).toFixed(1) + 'h';
+};
+// Unix epoch SECONDS (status-line rate_limits.resets_at) -> local clock.
+const clock = epochS => new Date(Number(epochS) * 1000)
+  .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// When the oldest burn still inside the rolling window falls out of it.
+const elapsedFwd = (iso, hours) => {
+  const t = parseTs(iso) + hours * 3600e3;
+  return 'in ' + countdown((t - Date.now()) / 1000);
+};
+
 let sparkData = [];   // filled per tick, drawn after innerHTML lands
 
 function render(s) {
   document.getElementById('ts').textContent = ' @ ' + s.generated_at;
 
-  // PAUSED / DRAINING banner
+  // PAUSED / DRAINING / QUOTA-PARKED banner. The quota park is machine-set and
+  // auto-clears at the window reset; state/PAUSE is the human's and never is.
   const b = document.getElementById('banner');
-  if (s.paused || s.drains.length) {
+  const qp = s.usage.quota_pause;
+  if (s.paused || s.drains.length || qp) {
     b.style.display = 'block';
-    b.textContent = (s.paused ? 'PAUSED (state/PAUSE present)  ' : '')
+    b.textContent = (s.paused ? 'PAUSED by a human (state/PAUSE present)   ' : '')
+      + (qp ? `QUOTA PARK — subscription limit hit (${qp.kind}); resumes ${qp.until} `
+            + `(in ${countdown(qp.in_s)})   ` : '')
       + s.drains.map(d => 'DRAINING: ' + d.slice(6)).join('  ');
   } else b.style.display = 'none';
 
-  // --- headline: per-agent usage ---
+  // --- headline: subscription window consumption ---
   const u = s.usage;
-  const capCol = u.global_pct >= 100 ? 'red' : u.global_pct >= 80 ? 'amber' : 'green';
+  const w = u.window, d = u.day, acct = u.account;
   document.getElementById('capline').innerHTML =
-    `total <b>${usd(u.total_usd)}</b> of $${u.global_cap} daily cap ` +
-    `<span class="${capCol}">(${u.global_pct ?? '—'}%)</span>` +
-    `<span class="muted">  ·  ${esc(u.days[0])} → ${esc(u.days[6])}</span>`;
+    `<span class="muted">reserve: fleet stands down at <b>${w.reserve_pct}%</b> of the shared ` +
+    `${w.hours}h window so interactive Claude Code keeps its headroom</span>`;
 
-  const maxCost = Math.max(...u.agents.map(a => a.cost), 0.0001);
+  document.getElementById('quotameters').innerHTML = [
+    gauge(`fleet · rolling ${w.hours}h`, w.used, w.cap, w.pct, w.reserve_pct,
+      w.rolls_off_at ? 'oldest burn ages out ' + elapsedFwd(w.rolls_off_at, w.hours) : 'no burn in window'),
+    gauge('fleet · today', d.used, d.cap, d.pct, null, 'local day, resets at midnight'),
+    acct
+      ? gauge('account 5h (fleet + you)', null, null, acct.five_hour_pct, w.reserve_pct,
+          (acct.five_hour_resets_at ? 'resets ' + clock(acct.five_hour_resets_at) : 'reset unknown')
+          + (acct.stale ? ` · SIGNAL STALE (${acct.age_min}m)` : ''))
+      : `<div class="meter"><div class="mt">account-wide 5h/7d</div>
+           <div class="mv muted">no signal</div>
+           <div class="ms">Claude Code only reports <code>rate_limits</code> to an interactive
+             status line — headless sessions cannot see it. Install the harvester (README →
+             "Running on a Max subscription") to gate on real account-wide utilisation.</div>
+         </div>`,
+    acct && acct.seven_day_pct !== null
+      ? gauge('account 7-day (fleet + you)', null, null, acct.seven_day_pct, w.reserve_pct,
+          acct.seven_day_resets_at ? 'resets ' + clock(acct.seven_day_resets_at) : 'reset unknown')
+      : '',
+  ].join('');
+
+  const maxW = Math.max(...u.agents.map(a => a.weighted), 1);
   sparkData = u.agents.map(a => a.spark_tokens);
   document.getElementById('agents').innerHTML = u.agents.map((a, i) => row([
     td(`<span class="agentname">${esc(a.agent)}</span>` +
        (a.models ? ` <span class="muted" style="font-size:11px">${esc(a.models)}</span>` : ''),),
     td(a.sessions || '<span class="muted">0</span>', 'num'),
+    td(`<span class="purple">${fmt(a.weighted)}</span>`, 'num'),
     td(fmt(a.input), 'num'),
     td(fmt(a.output), 'num'),
     td(`<span class="muted">${fmt(a.cache_read)}/${fmt(a.cache_write)}</span>`, 'num'),
-    td(`<span class="purple">${usd(a.cost)}</span>`, 'num'),
-    td(`<div class="barwrap"><div class="bar" style="width:${Math.round(100 * a.cost / maxCost)}%"></div></div>`, 'barcell'),
-    td(`<canvas class="spark" data-i="${i}" title="7-day input+output tokens; today ${fmt(a.spark_tokens[6])}"></canvas>`),
+    td(`<div class="barwrap"><div class="bar" style="width:${Math.round(100 * a.weighted / maxW)}%"></div></div>`, 'barcell'),
+    td(`<canvas class="spark" data-i="${i}" title="7-day weighted tokens; today ${fmt(a.spark_tokens[6])}"></canvas>`),
   ])).join('') || row([td('<span class="muted">no sessions today</span>')]);
 
   document.getElementById('loops').innerHTML = u.loops.map(l => row([
     td(`<span class="lbl">${esc(l.loop)}</span>`),
-    td(fmt(l.input), 'num'),
-    td(fmt(l.output), 'num'),
-    td(usd(l.usd), 'num'),
-    td(l.budget !== null ? '$' + l.budget : '<span class="muted">—</span>', 'num'),
-    td(meter(l.pct, 90), 'barcell'),
-  ])).join('') || row([td('<span class="muted">no spend yet</span>')]);
+    td(fmt(l.window), 'num'),
+    td(meter(l.window_pct, 70), 'barcell'),
+    td(fmt(l.day), 'num'),
+    td(meter(l.day_pct, 70), 'barcell'),
+  ])).join('') || row([td('<span class="muted">no usage yet</span>')]);
+
+  // USD is deliberately last, small, and labelled: on a Max subscription it is
+  // a local list-rate estimate, not a charge.
+  document.getElementById('usdline').innerHTML =
+    `<span class="estimate">list-rate <b>estimate only, not billed</b>: ` +
+    `${usd(u.usd_estimate_today)} today (ref ${usd(u.usd_cap_estimate)}). ` +
+    `Your Max plan already covers this — it is shown for relative sizing.</span>`;
 
   // --- heartbeats ---
   document.getElementById('hb').innerHTML = s.heartbeats.map(h => row([
@@ -243,7 +326,7 @@ function render(s) {
     td(x.turns, 'num'),
     td(fmt(x.input_tokens), 'num'),
     td(fmt(x.output_tokens), 'num'),
-    td(`<span class="purple">$${(x.cost_usd || 0).toFixed(3)}</span>`, 'num'),
+    td(`<span class="muted" title="list-rate estimate, not a charge on a subscription">$${(x.cost_usd || 0).toFixed(3)}</span>`, 'num'),
     td(esc(x.current_tool || '…')),
     td(elapsed(x.started_at), 'num'),
   ])).join('') || row([td('<span class="muted">none running</span>')]);

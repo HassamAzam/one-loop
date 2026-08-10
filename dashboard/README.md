@@ -32,31 +32,41 @@ dashboard and alerting.
 | `DASH_PORT` / `--port` | Port, default `5050`. |
 | `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` | When both set, every request needs HTTP Basic auth (timing-safe compare). **Set these whenever the bind is non-local.** |
 | `ONELOOP_ROOT` | Repo root override; default `~/Documents/one-loop`. |
-| `ONELOOP_DAILY_CAP_USD` | Global daily budget cap, default `25` (drives the cap line + global `budget80`). |
+| `ONELOOP_WINDOW_TOKENS` / `ONELOOP_DAY_TOKENS` | Override the fleet's weighted-token ceilings from `config/budgets.json` (drives the quota gauges + `quota80`). |
+| `ONELOOP_RATELIMIT_SIGNAL` | Path to the harvested status-line `rate_limits` snapshot; default `~/.claude/state/ratelimit.json`. Absent = the account-wide gauge reads "no signal". |
 | `ONELOOP_ALERTS_CHANNEL` | Fallback alerts channel id if `slack/post` can't resolve one itself. |
 
 All of these can live in the mode-600 `.env` at the repo root (loaded in-process, never printed).
 
 ## Pane by pane
 
-### Token usage today — per agent (the headline pane)
-One row per **agent** (`sessions.agent`, falling back to `loop:kind`, then `loop`):
-today's session count, **input tokens, output tokens, cache read/write, cost (USD)**, a
-share-of-spend bar, and a **7-day sparkline** of input+output tokens drawn on a canvas
+### Subscription quota — fleet consumption vs reserve (the headline pane)
+Leads with what actually constrains a Max subscription: three gauges — the fleet's burn in
+the rolling 5 h window and today (weighted tokens vs the ceilings in `config/budgets.json`),
+and the **account-wide** 5 h/7 d utilisation including your own interactive sessions. The
+blue tick on each bar is the **reserve line**: past it the fleet stands down and the rest of
+the window is yours. The account gauge reads "no signal" unless the status-line harvester is
+installed — headless sessions cannot see `rate_limits` (see the main README).
+
+Below it, one row per **agent** (`loop:kind` from the `quota_usage` ledger): today's session
+count, **weighted tokens** (the gated quantity), input/output/cache read-write, a share-of-
+window-burn bar, and a **7-day sparkline** of weighted tokens drawn on a canvas
 (dpr-aware, last point emphasized). The model id(s) the agent used today sit next to its
 name — so a scan-tier Haiku trigger and an Opus heavy worker are separately visible.
-Header shows total spend vs the global daily cap (green/amber/red at 80/100%).
+The right-hand table puts each loop against its own slice of the window and day.
 
-Data source: the `sessions` table the supervisor updates live per SDK message
-(tokens/turns/cost while running, finalized on the `result` message). Token figures exist
-only there; the events table carries cost on `session_end` rows.
+USD appears once, small, at the bottom, explicitly labelled **estimate only, not billed**:
+on a subscription `total_cost_usd` is a local list-rate computation, not a charge.
 
-### Per loop vs budget
-Cost per loop today vs `config/budgets.json` with a meter (amber ≥80%, red ≥100%), plus
-in/out token totals. Accounting convention (no double count): **cost = finalized
-`session_end` costs from `events` + live cost of still-running sessions** (a running
-session's cost isn't in `events` yet; once it ends, it leaves the live term and enters
-the finalized term).
+Data source: the `quota_usage` ledger, written by the supervisor from every session's SDK
+result message (`modelUsage`/`usage`). Weighted tokens = `input×1 + output×5 +
+cache-write×1.25 + cache-read×0.1`, the weights in `config/budgets.json`.
+
+### Per loop vs its share
+Weighted tokens per loop in the rolling window and today, each against that loop's
+`loops.<name>` share in `config/budgets.json`, with a meter (amber ≥80%, red ≥100%). The
+per-loop shares sum exactly to the fleet ceilings, so a single greedy loop stalls itself
+rather than the whole fleet.
 
 ### Loop heartbeats
 One dot per loop. Green under 1.25x the loop's expected interval, amber under 2x, red past
@@ -66,7 +76,8 @@ last error if the previous iteration failed.
 ### Running sessions
 Open sessions (`sessions.ended_at IS NULL`, with an events-derived fallback if the
 supervisor crashed before writing the row): session id, agent, ticket, **model, turn
-count, live input/output tokens and cost**, current tool, elapsed time.
+count, live input/output tokens and an `est $` figure** (list-rate estimate, not a charge),
+current tool, elapsed time.
 
 ### Ticket board (workflow labels)
 Mirror of `tickets_cache`, grouped by the closed workflow swap set (Need
@@ -106,7 +117,8 @@ alert is never lost silently.
 | `deploy_wait` | `QA Issues` or `Ready For Deployment` >24 h | deploy |
 | `gate_pending` | undecided gate >4 h | the gate's human |
 | `maintenance` | `maintenance_block` event in last 24 h | deploy + owner |
-| `budget80` | loop ≥80% of its budget; global ≥80% of the daily cap | owner |
+| `quota80` | loop or fleet ≥80% of its weighted-token share, per rolling window or per day | owner |
+| `quota_park` | a Claude subscription usage limit was hit; `state/PAUSE-QUOTA` is live | owner |
 | `loop_dead` | heartbeat older than 2x the loop's expected interval | owner |
 
 Dedup and escalation: first firing alerts immediately; repeats wait 2 h → 4 h → 8 h,

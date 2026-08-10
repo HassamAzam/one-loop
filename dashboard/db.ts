@@ -86,6 +86,24 @@ CREATE TABLE IF NOT EXISTS sessions (            -- one row per Agent SDK sessio
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_loop    ON sessions(loop, started_at);
 
+CREATE TABLE IF NOT EXISTS quota_usage (         -- subscription quota ledger (src/lib/quota.ts)
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts                    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  loop                  TEXT NOT NULL,
+  session_id            TEXT,
+  kind                  TEXT,                    -- trigger|worker|monitor
+  ticket                INTEGER,
+  model                 TEXT,
+  input_tokens          INTEGER DEFAULT 0,
+  output_tokens         INTEGER DEFAULT 0,
+  cache_read_tokens     INTEGER DEFAULT 0,
+  cache_creation_tokens INTEGER DEFAULT 0,
+  weighted_tokens       REAL    DEFAULT 0,       -- input-token-equivalents; what the gate compares
+  cost_usd_estimate     REAL    DEFAULT 0        -- list-rate ESTIMATE, never a real charge
+);
+CREATE INDEX IF NOT EXISTS idx_quota_ts   ON quota_usage(ts);
+CREATE INDEX IF NOT EXISTS idx_quota_loop ON quota_usage(loop, ts);
+
 CREATE TABLE IF NOT EXISTS tickets_cache (
   ticket     INTEGER PRIMARY KEY,
   labels     TEXT NOT NULL,          -- comma-joined; updated_at only bumps when the set CHANGES,

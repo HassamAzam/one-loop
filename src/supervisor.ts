@@ -2,8 +2,11 @@
  * src/supervisor.ts — the One Loop scheduler. One long-lived process:
  *   - cadence per loop (PM hourly, worker loops every 5 min, orchestrator 3h)
  *   - per-loop semaphores (designer 5, codereview 10, devloop 3, qa 2, else 1)
- *   - PAUSE / DRAIN-<loop> touch-file checks in state/
- *   - global + per-loop daily budget gates (SQLite cost rows are the source)
+ *   - PAUSE (human) / PAUSE-QUOTA (machine, auto-clearing) / DRAIN-<loop>
+ *   - subscription QUOTA gates: rolling-window + daily weighted-token ceilings
+ *     per loop and fleet-wide, plus the reserve held back for Hassam's own
+ *     interactive Claude Code (see src/lib/quota.ts — dollars are NOT the
+ *     constraint on a Max subscription)
  *   - heartbeats + events into state/oneloop.db
  *   - one fresh Agent SDK query() per iteration via run-iteration.ts
  *   - worktree reaper (30 min) + iteration-log rotation (daily, keep 14 days)
@@ -16,8 +19,10 @@
 import 'dotenv/config';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, dailyCapUsd, loopBudgetUsd } from './config.js';
-import { logEvent, heartbeat, todaySpend, loopSpendToday } from './lib/db.js';
+import { ROOT } from './config.js';
+import { logEvent, heartbeat } from './lib/db.js';
+import { reportAuth } from './lib/auth.js';
+import { quotaConfig, quotaPause, shouldPause, windowUsage } from './lib/quota.js';
 import { reapMergedWorktrees } from './lib/worktrees.js';
 import { runScan, runWorker, runOrchestrator, type WorkItem } from './run-iteration.js';
 import { LOOPS, type LoopSpec } from './loops/index.js';
@@ -48,25 +53,48 @@ const lastRun: Record<string, number> = existsSync(lastRunFile)
   ? JSON.parse(readFileSync(lastRunFile, 'utf8'))
   : {};
 
+/** state/PAUSE is the HUMAN kill switch. Nothing in this process ever creates
+ *  or removes it — the machine-set quota park is a separate, auto-clearing
+ *  file (state/PAUSE-QUOTA) so the two can never be confused. */
 const paused = (): boolean => existsSync(join(STATE, 'PAUSE'));
 const draining = (l: string): boolean => existsSync(join(STATE, `DRAIN-${l}`));
-const overBudget = (): boolean => todaySpend() >= dailyCapUsd();
 
-const budget80Warned = new Set<string>();             // "<loop>:<day>" latch
-function loopOverBudget(loop: LoopSpec): boolean {
-  const budget = loopBudgetUsd(loop.name);
-  if (budget == null) return false;
-  const spent = loopSpendToday(loop.name);
-  const day = new Date().toISOString().slice(0, 10);
-  const key = `${loop.name}:${day}`;
-  if (spent >= 0.8 * budget && !budget80Warned.has(key)) {
-    budget80Warned.add(key);
-    logEvent({
-      loop: loop.name, event: 'budget_80',
-      detail: JSON.stringify({ spent: +spent.toFixed(2), budget }),
-    });
+const quotaWarned = new Set<string>();                // "<scope>:<hour>" latch
+/**
+ * Quota gate for one loop. Returns true when the loop must not claim new
+ * work: fleet parked after a real subscription limit, account-wide reserve
+ * breached, or this loop / the fleet past its weighted-token ceiling.
+ */
+function quotaBlocked(loop: LoopSpec): boolean {
+  const d = shouldPause(loop.name);
+  if (d.pause) {
+    const key = `${loop.name}:${d.scope}:${new Date().toISOString().slice(0, 13)}`;
+    if (!quotaWarned.has(key)) {
+      quotaWarned.add(key);
+      logEvent({
+        loop: loop.name, event: 'quota_block',
+        detail: JSON.stringify({ scope: d.scope, reason: d.reason, until: d.until }),
+      });
+      console.warn(`[quota] ${loop.name} holding off — ${d.reason}`);
+    }
+    return true;
   }
-  return spent >= budget;
+  // 80%-of-ceiling early warning, same shape as the old budget_80 event.
+  const cfg = quotaConfig();
+  const u = windowUsage();
+  const l = u.byLoop.find((x) => x.loop === loop.name);
+  const warnings: [string, number | null][] = [
+    ['fleet_window', u.windowPct], ['fleet_day', u.dayPct],
+    [`${loop.name}_window`, l?.windowPct ?? null], [`${loop.name}_day`, l?.dayPct ?? null],
+  ];
+  for (const [scope, p] of warnings) {
+    if (p == null || p < cfg.warnPct) continue;
+    const key = `warn:${scope}:${new Date().toISOString().slice(0, 13)}`;
+    if (quotaWarned.has(key)) continue;
+    quotaWarned.add(key);
+    logEvent({ loop: loop.name, event: 'quota_80', detail: JSON.stringify({ scope, pct: p }) });
+  }
+  return false;
 }
 
 function due(loop: LoopSpec, now: number): boolean {
@@ -92,7 +120,9 @@ async function iterate(loop: LoopSpec): Promise<void> {
 
   for (const item of items) {
     const key = `${loop.name}:${item.iid}`;
-    if (inFlight.has(key) || paused() || draining(loop.name) || overBudget() || loopOverBudget(loop)) continue;
+    // Re-checked per item: a long scan can straddle a quota park, and each
+    // worker is a fresh session drawing on the same shared windows.
+    if (inFlight.has(key) || paused() || draining(loop.name) || quotaBlocked(loop)) continue;
     const p = sems.get(loop.name)!
       .use(() => runWorker(loop, item))                // fresh tier-model session
       .catch((e) => logEvent({
@@ -106,10 +136,21 @@ async function iterate(loop: LoopSpec): Promise<void> {
 
 function tick(): void {
   const now = Date.now();
-  if (paused()) return;                                // global freeze: claim nothing
+  if (paused()) return;                                // human freeze: claim nothing
+  // Machine freeze after a real subscription limit. quotaPause() auto-clears
+  // itself once the stated reset time passes, so no human action is needed to
+  // resume — and it is a DIFFERENT file from the human's state/PAUSE.
+  const qp = quotaPause();
+  if (qp) {
+    if (!quotaWarned.has(`park:${qp.until}`)) {
+      quotaWarned.add(`park:${qp.until}`);
+      console.warn(`[quota] fleet parked until ${qp.until} (${qp.kind}) — ${qp.reason}`);
+    }
+    return;
+  }
   for (const loop of LOOPS) {
     if (running.has(loop.name) || draining(loop.name) || !due(loop, now)) continue;
-    if (overBudget() || loopOverBudget(loop)) continue;
+    if (quotaBlocked(loop)) continue;
     running.add(loop.name);
     iterate(loop)
       .catch((e) => {
@@ -138,13 +179,37 @@ function rotateIterationLogs(keepDays = 14): void {
   }
 }
 
+// Auth first: a stray ANTHROPIC_API_KEY would silently route every headless
+// session to metered API billing instead of the Max subscription, with no
+// prompt in -p/SDK mode. Warn loudly before anything spawns.
+const auth = reportAuth();
+logEvent({
+  loop: 'supervisor', event: 'auth_check',
+  detail: JSON.stringify({
+    subscription: auth.billsToSubscription,
+    diverting: auth.divertingVars,              // names only, never values
+    oauth_token: auth.hasOauthToken,
+    login: auth.hasLoginCredential,
+  }),
+});
+if (!auth.billsToSubscription && process.env.ONELOOP_REQUIRE_SUBSCRIPTION === '1') {
+  console.error('[auth] ONELOOP_REQUIRE_SUBSCRIPTION=1 and subscription auth is not clean — refusing to start.');
+  process.exit(2);
+}
+
 setInterval(tick, 60_000);                             // scheduler resolution: 1 minute
 setInterval(() => reapMergedWorktrees().catch(() => {}), 30 * 60_000);
 setInterval(() => rotateIterationLogs(), 24 * 3600_000);
 tick();
 rotateIterationLogs();
 logEvent({ loop: 'supervisor', event: 'supervisor_start', detail: String(process.pid) });
-console.log(`[supervisor] up — pid ${process.pid}, ${LOOPS.length} loops, cap $${dailyCapUsd()}/day`);
+{
+  const cfg = quotaConfig();
+  console.log(`[supervisor] up — pid ${process.pid}, ${LOOPS.length} loops; quota ` +
+    `${(cfg.windowTokens / 1e6).toFixed(1)}M weighted tok / ${cfg.windowHours}h and ` +
+    `${(cfg.dayTokens / 1e6).toFixed(1)}M / day, pausing at ${cfg.pauseAtFiveHourPct}% of the ` +
+    'shared 5h window so interactive work keeps its headroom');
+}
 
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   process.on(sig, () => {

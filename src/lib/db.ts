@@ -92,6 +92,24 @@ CREATE TABLE IF NOT EXISTS sessions (              -- one row per Agent SDK sess
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_loop    ON sessions(loop, started_at);
+
+CREATE TABLE IF NOT EXISTS quota_usage (           -- subscription quota ledger (src/lib/quota.ts)
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts                    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  loop                  TEXT NOT NULL,
+  session_id            TEXT,
+  kind                  TEXT,
+  ticket                INTEGER,
+  model                 TEXT,
+  input_tokens          INTEGER DEFAULT 0,
+  output_tokens         INTEGER DEFAULT 0,
+  cache_read_tokens     INTEGER DEFAULT 0,
+  cache_creation_tokens INTEGER DEFAULT 0,
+  weighted_tokens       REAL    DEFAULT 0,         -- the quantity the gate compares to caps
+  cost_usd_estimate     REAL    DEFAULT 0          -- list-rate estimate, NOT a charge
+);
+CREATE INDEX IF NOT EXISTS idx_quota_ts   ON quota_usage(ts);
+CREATE INDEX IF NOT EXISTS idx_quota_loop ON quota_usage(loop, ts);
 `);
 
 export interface EventRow {
@@ -155,21 +173,16 @@ export function decideGate(
   ).run(decision, actor, slack_ts, gate, ticket);
 }
 
-/** Total spend today (local time) across all loops, from session_end cost rows. */
-export function todaySpend(): number {
+/**
+ * Local list-rate cost ESTIMATE for today across all loops. Not a bill: on a
+ * Max/Pro subscription nothing here is charged. Retained for the dashboard's
+ * labelled secondary figure only — quota enforcement lives in src/lib/quota.ts.
+ */
+export function todaySpendEstimate(): number {
   const row = db.prepare(
     `SELECT COALESCE(SUM(cost_usd), 0) usd FROM events
-     WHERE cost_usd IS NOT NULL AND date(ts) = date('now', 'localtime')`,
+     WHERE cost_usd IS NOT NULL AND date(ts, 'localtime') = date('now', 'localtime')`,
   ).get() as { usd: number };
-  return row.usd;
-}
-
-/** Spend today for one loop. */
-export function loopSpendToday(loop: string): number {
-  const row = db.prepare(
-    `SELECT COALESCE(SUM(cost_usd), 0) usd FROM events
-     WHERE cost_usd IS NOT NULL AND loop = ? AND date(ts) = date('now', 'localtime')`,
-  ).get(loop) as { usd: number };
   return row.usd;
 }
 
@@ -182,11 +195,25 @@ export function sessionStart(o: {
   ).run(o.session_id, o.loop, o.kind, o.ticket ?? null, o.model);
 }
 
+/**
+ * Close out a session row. Token columns were previously left at 0 (nothing
+ * ever wrote them), which made the dashboard's per-agent token pane blank —
+ * they are now filled from the SDK result message, and are the same numbers
+ * quota.ts weighs and gates on.
+ */
 export function sessionEnd(o: {
   session_id: string; subtype: string; turns: number; cost_usd: number;
+  input_tokens?: number; output_tokens?: number;
+  cache_read_tokens?: number; cache_creation_tokens?: number;
 }): void {
   db.prepare(
-    `UPDATE sessions SET ended_at = datetime('now'), subtype = ?, turns = ?, cost_usd = ?
+    `UPDATE sessions SET ended_at = datetime('now'), subtype = ?, turns = ?, cost_usd = ?,
+       input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_creation_tokens = ?
      WHERE session_id = ?`,
-  ).run(o.subtype, o.turns, o.cost_usd, o.session_id);
+  ).run(
+    o.subtype, o.turns, o.cost_usd,
+    o.input_tokens ?? 0, o.output_tokens ?? 0,
+    o.cache_read_tokens ?? 0, o.cache_creation_tokens ?? 0,
+    o.session_id,
+  );
 }

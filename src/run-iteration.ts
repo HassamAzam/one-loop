@@ -15,6 +15,7 @@ import {
 import {
   db, logEvent, openGate, cacheTicket, sessionStart, sessionEnd,
 } from './lib/db.js';
+import { recordUsage, reactToRateLimit, windowUsage, quotaPause } from './lib/quota.js';
 import { issueLabels, getIssue } from './lib/gitlab.js';
 import { leaseWorktree } from './lib/worktrees.js';
 import type { LoopSpec, WorkItem, WorkItemCtx } from './loops/common.js';
@@ -42,7 +43,17 @@ interface SessionOpts {
   worktree?: string;
 }
 
-export interface SessionResult { result: string; cost: number; turns: number; sessionId: string }
+export interface SessionResult {
+  result: string;
+  /** ESTIMATE ONLY — list-rate local computation, not a charge on a subscription. */
+  cost: number;
+  turns: number;
+  sessionId: string;
+  /** Weighted tokens booked against the subscription quota by this session. */
+  weightedTokens: number;
+  /** True if this session tripped a subscription usage limit (fleet is now parked). */
+  rateLimited: boolean;
+}
 
 /** One fresh Agent SDK session. Never resumed, never continued. */
 export async function runSession(o: SessionOpts): Promise<SessionResult> {
@@ -57,6 +68,11 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
   let cost = 0;
   let turns = 0;
   let sessionId = '';
+  let weightedTokens = 0;
+  let rateLimited = false;
+  // Anything that might name a subscription limit. Kept small and bounded:
+  // assistant frames carrying `error`, system retry frames, and the result.
+  const limitSignals: unknown[] = [];
   try {
     const q = query({
       prompt: o.prompt,
@@ -84,7 +100,6 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
           ONELOOP_TICKET_IID: o.ticketIid != null ? String(o.ticketIid) : '',
           ONELOOP_SIZE_LABEL: o.sizeLabel ?? '',
           ONELOOP_WORKTREE: o.worktree ?? '',
-          ONELOOP_DAILY_CAP_USD: process.env.ONELOOP_DAILY_CAP_USD ?? '25',
           ...(o.port ? { PORT: String(o.port) } : {}),
         },
         abortController: ac,
@@ -96,14 +111,50 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
       if (m.type === 'system' && m.subtype === 'init' && m.session_id && !sessionId) {
         sessionId = m.session_id;
         sessionStart({ session_id: sessionId, loop: o.loop, kind: o.kind, ticket: o.ticketIid ?? null, model: o.model });
+        // apiKeySource tells us which credential the spawned CLI actually
+        // resolved. Recorded (not gated on) because the enum is not documented
+        // to distinguish subscription OAuth from an API key — src/lib/auth.ts
+        // is the authoritative check. Never carries a secret value.
+        if (m.apiKeySource) {
+          logEvent({
+            loop: o.loop, session_id: sessionId, event: 'auth_source',
+            detail: String(m.apiKeySource).slice(0, 40),
+          });
+        }
       }
+      // Retry frames + assistant errors are the earliest rate-limit evidence.
+      // Narrow on purpose: hook_response frames carry our own gate's wording
+      // ("...usage limit was hit...") in stdout, and compact/status frames
+      // carry conversation text — feeding either to the detector would let the
+      // fleet park itself on its own prose.
+      if (m.type === 'assistant' && m.error) limitSignals.push(m);
+      if (m.type === 'system' && (m.subtype === 'api_retry' || m.subtype === 'api_error')) {
+        limitSignals.push(m);
+      }
+
       if (m.type === 'result') {
-        cost = m.total_cost_usd ?? 0;
+        cost = m.total_cost_usd ?? 0;              // ESTIMATE ONLY on a subscription
         turns = m.num_turns ?? 0;
         sessionId = m.session_id ?? sessionId;
         result = m.subtype === 'success' ? (m.result ?? '') : '';
+        limitSignals.push(m);
+
+        // Quota accounting: the exact, always-available measurement of what
+        // this fleet took out of the shared subscription windows.
+        const booked = recordUsage({
+          loop: o.loop, sessionId: sessionId || null, kind: o.kind,
+          ticket: o.ticketIid ?? null, model: o.model, result: m,
+        });
+        weightedTokens = booked.weighted;
+
         if (sessionId) {
-          sessionEnd({ session_id: sessionId, subtype: m.subtype ?? 'unknown', turns, cost_usd: cost });
+          sessionEnd({
+            session_id: sessionId, subtype: m.subtype ?? 'unknown', turns, cost_usd: cost,
+            input_tokens: booked.tokens.input_tokens,
+            output_tokens: booked.tokens.output_tokens,
+            cache_read_tokens: booked.tokens.cache_read_tokens,
+            cache_creation_tokens: booked.tokens.cache_creation_tokens,
+          });
         }
         logEvent({
           loop: o.loop,
@@ -111,14 +162,23 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
           ticket: o.ticketIid ?? null,
           event: 'session_end',
           cost_usd: cost,
-          detail: JSON.stringify({ subtype: m.subtype, turns }),
+          detail: JSON.stringify({
+            subtype: m.subtype, turns, weighted_tokens: Math.round(weightedTokens),
+          }),
         });
       }
     }
+  } catch (e) {
+    // A thrown error can also be how a limit surfaces; feed it to the detector
+    // before rethrowing so the fleet parks instead of retrying on schedule.
+    limitSignals.push(String(e));
+    throw e;
   } finally {
     clearTimeout(killer);
+    // Park the whole fleet until the window resets rather than hammering it.
+    rateLimited = reactToRateLimit(o.loop, limitSignals);
   }
-  return { result, cost, turns, sessionId };
+  return { result, cost, turns, sessionId, weightedTokens, rateLimited };
 }
 
 // ---------------------------------------------------------------------- scans
@@ -160,7 +220,7 @@ export function parseWorkItems(text: string): WorkItem[] {
 
 /** Fresh Haiku scan session, structurally read-only. */
 export async function runScan(loop: LoopSpec): Promise<WorkItem[]> {
-  const { result } = await runSession({
+  const { result, rateLimited } = await runSession({
     loop: loop.name,
     kind: 'trigger',
     model: resolveModel(loop.name, 'scan'),
@@ -170,6 +230,9 @@ export async function runScan(loop: LoopSpec): Promise<WorkItem[]> {
     systemMd: scanSystem(loop),
     disallowedTools: READONLY_DISALLOWED,
   });
+  // A scan that died on a usage limit produces no work: fanning workers out
+  // now would be exactly the hammering the pause exists to prevent.
+  if (rateLimited) return [];
   const items = parseWorkItems(result);
   // Funnel label snapshots into tickets_cache (best-effort; scans found them anyway).
   for (const item of items) {
@@ -288,10 +351,10 @@ export async function runOrchestrator(loop: LoopSpec): Promise<void> {
     board: db.prepare('SELECT ticket, labels, updated_at FROM tickets_cache').all(),
     gates: db.prepare('SELECT * FROM gates WHERE decided_at IS NULL').all(),
     blockers: db.prepare('SELECT * FROM alerts WHERE resolved_at IS NULL').all(),
-    spend: db.prepare(
-      `SELECT loop, ROUND(SUM(cost_usd),2) usd FROM events
-       WHERE cost_usd IS NOT NULL AND date(ts)=date('now','localtime') GROUP BY loop`,
-    ).all(),
+    // Quota, not dollars: this fleet runs on a Max subscription and shares its
+    // 5h/7d windows with Hassam's own Claude Code work.
+    quota: windowUsage(),
+    quota_pause: quotaPause(),
     moved_24h: db.prepare(
       `SELECT ticket, detail, ts FROM events
        WHERE event='label_swap' AND ts > datetime('now','-1 day') ORDER BY ts`,

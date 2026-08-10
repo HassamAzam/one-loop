@@ -100,17 +100,57 @@ expect_deny "qa is read-only on the repo"
 run write-scope.js qa '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_or_update_file","tool_input":{"file_path":"x"}}'
 expect_deny "non-devloop GitLab file writes denied"
 
-# 8. Budget gate: no DB -> silent pass; DB over cap -> continue:false
+# 8. Quota gate (budget-gate.js): gates on WEIGHTED TOKENS against the
+#    subscription's rolling window + daily allowance, not on dollars.
+#    No DB -> silent pass; over a ceiling -> continue:false; 80% -> warn.
 run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
-expect_allow "budget gate passes with no DB"
+expect_allow "quota gate passes with no DB"
 if command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 "$SANDBOX/state/oneloop.db" "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), loop TEXT NOT NULL, session_id TEXT, ticket INTEGER, event TEXT NOT NULL, tool TEXT, detail TEXT, cost_usd REAL); INSERT INTO events (loop, event, cost_usd) VALUES ('qa','session_end', 99.0);"
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}' ONELOOP_DAILY_CAP_USD=25
-  case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "budget gate blocks past the cap";; *) bad "budget gate blocks past the cap";; esac
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}' ONELOOP_DAILY_CAP_USD=120
-  case "$OUT" in *additionalContext*) ok "budget gate warns at >=80% (99/120)";; *) bad "budget gate warns at >=80% (99/120)";; esac
+  # The hook reads <ONELOOP_HOME>/config/budgets.json, so the sandbox needs it.
+  mkdir -p "$SANDBOX/config"
+  cp "$ROOT/config/budgets.json" "$SANDBOX/config/budgets.json"
+  QDDL="CREATE TABLE IF NOT EXISTS quota_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), loop TEXT NOT NULL, session_id TEXT, kind TEXT, ticket INTEGER, model TEXT, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_creation_tokens INTEGER DEFAULT 0, weighted_tokens REAL DEFAULT 0, cost_usd_estimate REAL DEFAULT 0);"
+  sqlite3 "$SANDBOX/state/oneloop.db" "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), loop TEXT NOT NULL, session_id TEXT, ticket INTEGER, event TEXT NOT NULL, tool TEXT, detail TEXT, cost_usd REAL);"
+
+  # DB present but no quota_usage table yet -> still fail-open.
+  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  expect_allow "quota gate fails open when quota_usage is missing"
+
+  # qa's 5h share is 640k weighted tokens; 700k must block qa only.
+  sqlite3 "$SANDBOX/state/oneloop.db" "$QDDL INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('qa', 700000);"
+  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate blocks a loop past its window share";; *) bad "quota gate blocks a loop past its window share";; esac
+  run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
+  expect_allow "another loop is unaffected by qa's exhausted share"
+
+  # 88% of devloop's 1.6M window share -> warn, not block.
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('devloop', 1400000);"
+  run budget-gate.js devloop '{"hook_event_name":"SessionStart"}'
+  case "$OUT" in *additionalContext*) ok "quota gate warns at >=80% of a share";; *) bad "quota gate warns at >=80% of a share";; esac
+
+  # Usage older than the 5h window must age out of the window reckoning.
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (ts, loop, weighted_tokens) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ','now','-6 hours'), 'automation', 300000);"
+  rm -f "$SANDBOX/state/".quota-warned-*
+  run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
+  expect_allow "usage older than the window no longer counts against it"
+
+  # Fleet-wide ceiling (4M) blocks every loop, not just the spender.
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('pm', 4100000);"
+  run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
+  case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate blocks the whole fleet past the fleet ceiling";; *) bad "quota gate blocks the whole fleet past the fleet ceiling";; esac
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage;"
+
+  # state/PAUSE-QUOTA: machine-set park after a real subscription limit.
+  # Blocks while live, and self-clears once its reset time has passed.
+  "$NODE" -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({until:new Date(Date.now()+3600e3).toISOString(),kind:'session',reason:'verify'}))" "$SANDBOX/state/PAUSE-QUOTA"
+  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate honours state/PAUSE-QUOTA";; *) bad "quota gate honours state/PAUSE-QUOTA";; esac
+  "$NODE" -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({until:new Date(Date.now()-60e3).toISOString(),kind:'session',reason:'verify'}))" "$SANDBOX/state/PAUSE-QUOTA"
+  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  expect_allow "an expired PAUSE-QUOTA no longer blocks"
+  rm -f "$SANDBOX/state/PAUSE-QUOTA" "$SANDBOX/state/".quota-warned-*
 else
-  echo "  SKIP  budget cap tests (sqlite3 CLI not found)"
+  echo "  SKIP  quota gate tests (sqlite3 CLI not found)"
 fi
 
 # 9. Injection scan flags imperative phrasing, never blocks
