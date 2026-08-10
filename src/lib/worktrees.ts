@@ -13,12 +13,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ROOT } from '../config.js';
+import { ROOT, envOr, envPath } from '../config.js';
 import { findTicketMr } from './gitlab.js';
 import { logEvent } from './db.js';
 
-const ERP = process.env.ERP_REPO ?? join(homedir(), 'Documents', 'erp');
-const WT = process.env.WT_ROOT ?? join(homedir(), 'Documents', 'one-loop-worktrees');
+const ERP = envPath('ERP_REPO', join(homedir(), 'Documents', 'erp'));
+const WT = envPath('WT_ROOT', join(homedir(), 'Documents', 'one-loop-worktrees'));
 
 /**
  * Bot identity for everything the fleet produces.
@@ -33,9 +33,9 @@ const WT = process.env.WT_ROOT ?? join(homedir(), 'Documents', 'one-loop-worktre
  * changes. GIT_AUTHOR_EMAIL should be the bot's @noreply address so GitLab
  * links the commits to the bot user rather than leaving them unattributed.
  */
-const BRANCH_PREFIX = process.env.ONELOOP_BRANCH_PREFIX ?? 'oneloop';
-const GIT_AUTHOR_NAME = process.env.ONELOOP_GIT_AUTHOR_NAME ?? 'One Loop';
-const GIT_AUTHOR_EMAIL = process.env.ONELOOP_GIT_AUTHOR_EMAIL ?? '';
+const BRANCH_PREFIX = envOr('ONELOOP_BRANCH_PREFIX', 'oneloop');
+const GIT_AUTHOR_NAME = envOr('ONELOOP_GIT_AUTHOR_NAME', 'One Loop');
+const GIT_AUTHOR_EMAIL = envOr('ONELOOP_GIT_AUTHOR_EMAIL', '');
 const PORTS_FILE = join(ROOT, 'state', 'ports.json');
 const POOL = (process.env.PORT_POOL ?? '8000,8001,8002').split(',').map(Number);
 

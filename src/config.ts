@@ -8,19 +8,51 @@
  * and typed loaders for the JSON files under config/.
  */
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Read an env var, treating BLANK as unset.
+ *
+ * `process.env.X ?? fallback` is wrong for .env files: dotenv sets a declared-
+ * but-empty `X=` to '', which is not nullish, so the fallback never fires and
+ * the caller silently gets ''. That is how `ONELOOP_SESSION_PATH=` (shipped
+ * empty in .env.example, as optional overrides are) produced `PATH=''` for
+ * every agent session and made the SDK fail with `spawn node ENOENT`.
+ * Any optional override read with `??` has the same hazard — use this instead.
+ */
+export function envOr(name: string, fallback: string): string {
+  const v = process.env[name];
+  return typeof v === 'string' && v.trim() !== '' ? v : fallback;
+}
+
+/**
+ * Like envOr, but for FILESYSTEM PATHS: also expands a leading `~`.
+ *
+ * A shell expands `~` before the process ever sees it; a value read from .env
+ * never passes through a shell, so `ERP_REPO=~/Documents/erp` arrives as the
+ * literal string and every execFileSync (which does not use a shell either)
+ * fails with "cannot change to '~/Documents/erp'". Writing the path out in
+ * full in .env also works — this just stops the obvious spelling from being
+ * a trap.
+ */
+export function envPath(name: string, fallback: string): string {
+  const v = envOr(name, fallback);
+  if (v === '~') return homedir();
+  return v.startsWith('~/') ? resolve(homedir(), v.slice(2)) : v;
+}
+
 /** Repo root. ONE_LOOP_ROOT/ONELOOP_ROOT win so the same build runs from launchd/systemd. */
-export const ROOT = process.env.ONE_LOOP_ROOT ?? process.env.ONELOOP_ROOT ?? resolve(HERE, '..');
+export const ROOT = envOr('ONE_LOOP_ROOT', envOr('ONELOOP_ROOT', resolve(HERE, '..')));
 
 export type LoopName =
   | 'pm' | 'designer' | 'devloop' | 'codereview' | 'qa' | 'automation' | 'orchestrator';
 
-export const GITLAB_HOST = process.env.GITLAB_API_URL ?? 'https://gitlab.arbisoft.com/api/v4';
-export const GITLAB_PROJECT = process.env.GITLAB_PROJECT ?? 'arbisoft/erp';
+export const GITLAB_HOST = envOr('GITLAB_API_URL', 'https://gitlab.arbisoft.com/api/v4');
+export const GITLAB_PROJECT = envOr('GITLAB_PROJECT', 'arbisoft/erp');
 
 /**
  * COMPLETE session env — the TS SDK env option replaces, never merges.
@@ -54,8 +86,8 @@ const AUTH_VARS_NEVER_FORWARDED = [
 
 function buildBaseEnv(): Record<string, string> {
   const env: Record<string, string> = {
-    PATH: process.env.ONELOOP_SESSION_PATH
-      ?? '/opt/homebrew/opt/node@20/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
+    PATH: envOr('ONELOOP_SESSION_PATH',
+      '/opt/homebrew/opt/node@20/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'),
     HOME: process.env.HOME ?? '',
     LANG: 'en_US.UTF-8',
   };
@@ -79,8 +111,8 @@ export const BASE_ENV: Record<string, string> = buildBaseEnv();
  * interactive Claude Code uses on this Mac.
  */
 export function mcpServersFor(_loop: LoopName) {
-  const cmd = process.env.GITLAB_MCP_CMD ?? 'npx';
-  const args = (process.env.GITLAB_MCP_ARGS ?? '-y @zereight/mcp-gitlab').split(/\s+/).filter(Boolean);
+  const cmd = envOr('GITLAB_MCP_CMD', 'npx');
+  const args = envOr('GITLAB_MCP_ARGS', '-y @zereight/mcp-gitlab').split(/\s+/).filter(Boolean);
   return {
     gitlab: {
       type: 'stdio' as const,

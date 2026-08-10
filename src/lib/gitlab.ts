@@ -6,12 +6,12 @@
  * Auth: GITLAB_READ_TOKEN (read_api-scope PAT) preferred; falls back to
  * GITLAB_TOKEN. Never write a token anywhere — env only.
  */
-import { GITLAB_HOST, GITLAB_PROJECT } from '../config.js';
+import { GITLAB_HOST, GITLAB_PROJECT, envOr } from '../config.js';
 
 const PROJECT = encodeURIComponent(GITLAB_PROJECT);
 
 function token(): string {
-  const t = process.env.GITLAB_READ_TOKEN ?? process.env.GITLAB_TOKEN ?? '';
+  const t = envOr('GITLAB_READ_TOKEN', envOr('GITLAB_TOKEN', ''));
   if (!t) throw new Error('GITLAB_READ_TOKEN / GITLAB_TOKEN not set');
   return t;
 }
