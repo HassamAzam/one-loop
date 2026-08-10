@@ -3,6 +3,7 @@
  * every loop builds on (identity, label state machine, idempotency rules,
  * hard boundaries). Loop modules add their persona + skills on top.
  */
+import { BRANCH_PREFIX } from '../config.js';
 import { labelsConfig, GITLAB_PROJECT, type LoopName } from '../config.js';
 import { skillsBlockFor } from '../lib/skills.js';
 
@@ -92,7 +93,7 @@ export function commonRules(role: LoopName): string {
   re-fetch the issue notes, and verify the newest claim note is yours. If it is not,
   swap the label back and stop cleanly.
 - Idempotency: every iteration is a RESUMPTION. Before creating anything, check whether it
-  already exists (branch hassam/ticket-<iid>-*, open MR on it, "design-draft:" note,
+  already exists (branch ${BRANCH_PREFIX}/ticket-<iid>-*, open MR on it, "design-draft:" note,
   "demo:" note) and continue from the artifact instead of duplicating it.
 - Never merge MRs. Never push to protected branches. Never force-push.
 - Never post status/progress comments on tickets — only artifacts (demos, design-draft

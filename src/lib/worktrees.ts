@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ROOT, envOr, envPath } from '../config.js';
+import { ROOT, envOr, envPath, BRANCH_PREFIX } from '../config.js';
 import { findTicketMr } from './gitlab.js';
 import { logEvent } from './db.js';
 
@@ -33,7 +33,7 @@ const WT = envPath('WT_ROOT', join(homedir(), 'Documents', 'one-loop-worktrees')
  * changes. GIT_AUTHOR_EMAIL should be the bot's @noreply address so GitLab
  * links the commits to the bot user rather than leaving them unattributed.
  */
-const BRANCH_PREFIX = envOr('ONELOOP_BRANCH_PREFIX', 'oneloop');
+
 const GIT_AUTHOR_NAME = envOr('ONELOOP_GIT_AUTHOR_NAME', 'One Loop');
 const GIT_AUTHOR_EMAIL = envOr('ONELOOP_GIT_AUTHOR_EMAIL', '');
 const PORTS_FILE = join(ROOT, 'state', 'ports.json');

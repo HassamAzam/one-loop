@@ -51,6 +51,19 @@ export const ROOT = envOr('ONE_LOOP_ROOT', envOr('ONELOOP_ROOT', resolve(HERE, '
 export type LoopName =
   | 'pm' | 'designer' | 'devloop' | 'codereview' | 'qa' | 'automation' | 'orchestrator';
 
+/**
+ * Branch namespace for everything the fleet produces.
+ *
+ * Single source of truth, because it is referenced in two very different
+ * places: worktrees.ts CREATES branches with it, and the loop PROMPTS tell
+ * scanners what to look for. When the namespace moved from hassam/ to oneloop/
+ * for bot attribution, the prompts kept saying hassam/ — so CodeReview
+ * searched `hassam/ticket-<iid>-*`, never matched the fleet's own MRs, and
+ * reported "found: []" while an open MR sat waiting. Interpolate this rather
+ * than writing the prefix into a prompt by hand.
+ */
+export const BRANCH_PREFIX = envOr('ONELOOP_BRANCH_PREFIX', 'oneloop');
+
 export const GITLAB_HOST = envOr('GITLAB_API_URL', 'https://gitlab.arbisoft.com/api/v4');
 export const GITLAB_PROJECT = envOr('GITLAB_PROJECT', 'arbisoft/erp');
 

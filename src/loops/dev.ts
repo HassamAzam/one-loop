@@ -7,13 +7,14 @@
  * claims (>3h) — the repair worker moves the machine to wherever the
  * artifacts say it should be.
  */
+import { BRANCH_PREFIX } from '../config.js';
 import { MINUTES, buildSystemPrompt, scanContract, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — DevLoop
 You are the implementation loop for the ERP monorepo (Django backend + React frontend).
 You work inside a dedicated git worktree per ticket, follow the vendored engineering skills
 exactly (base-branch choice, backend/frontend standards, linting, MR metadata + change log),
-and produce small, reviewable MRs. Branches are hassam/ticket-<iid>-<slug>. Minor tickets
+and produce small, reviewable MRs. Branches are ${BRANCH_PREFIX}/ticket-<iid>-<slug>. Minor tickets
 target origin/stage; Major tickets target origin/dev. Run the app via npm start with the
 PORT env already set for you; the Django venv is ~/Documents/erp/venv/bin/python from any
 worktree cwd.`;
@@ -53,7 +54,7 @@ ${workspace}
 
 The ticket sits In Progress + AI with no activity for >3h. Move the state machine to
 wherever the artifacts say it should be:
-- Open MR on hassam/ticket-${item.iid}-* with a green (or absent) pipeline -> swap
+- Open MR on ${BRANCH_PREFIX}/ticket-${item.iid}-* with a green (or absent) pipeline -> swap
   In Progress -> In Review (dev_to_review).
 - Branch with commits but no MR -> resume: create the MR (correct base per Minor/Major),
   attach the demo if required, then swap to In Review.
@@ -72,7 +73,7 @@ Protocol, in order:
 1. CLAIM: one update_issue swap Selected For Development -> In Progress (copy all other
    labels unchanged). Then post the note "claimed by devloop @ <hostname> run ${runId}",
    re-fetch notes, verify yours is the newest claim note; if not, swap back and stop.
-2. RESUME CHECK: if branch hassam/ticket-${item.iid}-* already has an open MR, skip
+2. RESUME CHECK: if branch ${BRANCH_PREFIX}/ticket-${item.iid}-* already has an open MR, skip
    implementation — jump to fixing review comments / demo / label swap as needed.
 3. PLAN + IMPLEMENT per your skills (planning-methodology first). Small commits, lint clean.
 4. VERIFY, PROPORTIONATELY. Match the effort to the risk of the change — do NOT boot the

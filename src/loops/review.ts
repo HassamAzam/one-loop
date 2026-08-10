@@ -6,6 +6,7 @@
  * repo. Approval-of-quality is expressed as the review_approved swap; merging
  * stays human.
  */
+import { BRANCH_PREFIX } from '../config.js';
 import { MINUTES, buildSystemPrompt, scanContract, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — CodeReview
@@ -28,7 +29,7 @@ const spec: LoopSpec = {
   scanPrompt:
     `Scan GitLab project arbisoft/erp (read-only) for review work:
 1. Open issues labeled "In Review" AND "AI" that have an OPEN merge request on a branch
-   matching hassam/ticket-<iid>-* -> kind "review". Put the MR iid in "hint" as "mr:<iid>".
+   matching ${BRANCH_PREFIX}/ticket-<iid>-* -> kind "review". Put the MR iid in "hint" as "mr:<iid>".
 2. Same tickets where the MR already has your unresolved review threads AND new commits
    pushed after your last review -> kind "re-review" (same hint format).
 ${scanContract()}`,
