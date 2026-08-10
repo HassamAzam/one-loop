@@ -122,19 +122,29 @@ if command -v sqlite3 >/dev/null 2>&1; then
   QDDL="CREATE TABLE IF NOT EXISTS quota_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), loop TEXT NOT NULL, session_id TEXT, kind TEXT, ticket INTEGER, model TEXT, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, cache_creation_tokens INTEGER DEFAULT 0, weighted_tokens REAL DEFAULT 0, cost_usd_estimate REAL DEFAULT 0);"
   sqlite3 "$SANDBOX/state/oneloop.db" "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), loop TEXT NOT NULL, session_id TEXT, ticket INTEGER, event TEXT NOT NULL, tool TEXT, detail TEXT, cost_usd REAL);"
 
+  # Fixture amounts are DERIVED from config/budgets.json, never hardcoded:
+  # raising a ceiling used to leave these tests seeded below the new threshold,
+  # so they silently stopped exercising the gate they were written for.
+  QA_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.qa.window_tokens)")
+  DEV_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.devloop.window_tokens)")
+  FLEET_CAP=$(node -e "console.log(require('$ROOT/config/budgets.json').window_tokens)")
+  QA_OVER=$(( QA_SHARE * 110 / 100 ))       # 110% of qa's share -> block qa only
+  DEV_WARN=$(( DEV_SHARE * 88 / 100 ))      # 88% of devloop's share -> warn, not block
+  FLEET_OVER=$(( FLEET_CAP * 103 / 100 ))   # just past the fleet ceiling -> block everyone
+
   # DB present but no quota_usage table yet -> still fail-open.
   run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
   expect_allow "quota gate fails open when quota_usage is missing"
 
-  # qa's 5h share is 640k weighted tokens; 700k must block qa only.
-  sqlite3 "$SANDBOX/state/oneloop.db" "$QDDL INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('qa', 700000);"
+  # Past qa's own 5h share -> blocks qa only.
+  sqlite3 "$SANDBOX/state/oneloop.db" "$QDDL INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('qa', $QA_OVER);"
   run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate blocks a loop past its window share";; *) bad "quota gate blocks a loop past its window share";; esac
   run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
   expect_allow "another loop is unaffected by qa's exhausted share"
 
-  # 88% of devloop's 1.6M window share -> warn, not block.
-  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('devloop', 1400000);"
+  # 88% of devloop's window share -> warn, not block.
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('devloop', $DEV_WARN);"
   run budget-gate.js devloop '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *additionalContext*) ok "quota gate warns at >=80% of a share";; *) bad "quota gate warns at >=80% of a share";; esac
 
@@ -144,8 +154,8 @@ if command -v sqlite3 >/dev/null 2>&1; then
   run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
   expect_allow "usage older than the window no longer counts against it"
 
-  # Fleet-wide ceiling (4M) blocks every loop, not just the spender.
-  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('pm', 4100000);"
+  # Fleet-wide ceiling blocks every loop, not just the spender.
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('pm', $FLEET_OVER);"
   run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate blocks the whole fleet past the fleet ceiling";; *) bad "quota gate blocks the whole fleet past the fleet ceiling";; esac
   sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage;"

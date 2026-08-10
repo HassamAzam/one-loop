@@ -84,10 +84,35 @@ const AUTH_VARS_NEVER_FORWARDED = [
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
 ] as const;
 
+/**
+ * PATH for agent sessions, derived from THIS process rather than hardcoded.
+ *
+ * The session env replaces (never merges) the subprocess environment, so PATH
+ * has to be supplied explicitly — and the SDK spawns the Claude Code CLI as
+ * `node <cli.js>`, resolved through that PATH. A literal
+ * `/opt/homebrew/opt/node@20/bin:...` default only works on Homebrew/Apple
+ * Silicon; on an Intel Mac, on Linux, or under nvm it yields a PATH with no
+ * node and every session dies with `spawn node ENOENT` — a failure whose cause
+ * is nowhere near its symptom.
+ *
+ * So: start from the supervisor's own PATH (whatever made *this* process work),
+ * and guarantee the directory holding the running node binary is on it. Set
+ * ONELOOP_SESSION_PATH to override when you deliberately want sessions to see
+ * a narrower PATH than the supervisor.
+ */
+function defaultSessionPath(): string {
+  const parts = (process.env.PATH ?? '').split(':').filter(Boolean);
+  const nodeDir = dirname(process.execPath);
+  if (nodeDir && !parts.includes(nodeDir)) parts.unshift(nodeDir);
+  for (const fallback of ['/usr/local/bin', '/usr/bin', '/bin']) {
+    if (!parts.includes(fallback)) parts.push(fallback);
+  }
+  return parts.join(':');
+}
+
 function buildBaseEnv(): Record<string, string> {
   const env: Record<string, string> = {
-    PATH: envOr('ONELOOP_SESSION_PATH',
-      '/opt/homebrew/opt/node@20/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'),
+    PATH: envOr('ONELOOP_SESSION_PATH', defaultSessionPath()),
     HOME: process.env.HOME ?? '',
     LANG: 'en_US.UTF-8',
   };
