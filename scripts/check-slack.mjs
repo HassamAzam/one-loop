@@ -20,12 +20,21 @@ for (const line of readFileSync(envPath, 'utf8').split('\n')) {
   env[t.slice(0, i).trim()] = t.slice(i + 1).trim();
 }
 
-const PERSONA_SCOPES = ['chat:write', 'channels:read', 'channels:join'];
-const MONITOR_SCOPES = [...PERSONA_SCOPES, 'channels:history', 'reactions:read', 'app_mentions:read'];
+// REQUIRED = the run breaks without it. NICE = only matters once the One Loop
+// channels are converted from private to public (self-join, name->id lookup),
+// so it is reported as a note rather than a failure.
+const PERSONA_REQUIRED = ['chat:write'];
+const PERSONA_NICE = ['channels:read', 'channels:join'];
+// The monitor reads as well as writes: history mirror, conversations.info on
+// private channels, and the reaction-based approval fallback.
+const MONITOR_REQUIRED = ['chat:write', 'groups:read', 'groups:history', 'reactions:read'];
+const MONITOR_NICE = [...PERSONA_NICE, 'channels:history', 'app_mentions:read',
+                      'channels:manage', 'groups:write'];
 const APPS = [
-  ['PM', PERSONA_SCOPES], ['DESIGNER', PERSONA_SCOPES], ['DEV', PERSONA_SCOPES],
-  ['REVIEW', PERSONA_SCOPES], ['QA', PERSONA_SCOPES], ['AUTOMATION', PERSONA_SCOPES],
-  ['MONITOR', MONITOR_SCOPES],
+  ['PM', PERSONA_REQUIRED, PERSONA_NICE], ['DESIGNER', PERSONA_REQUIRED, PERSONA_NICE],
+  ['DEV', PERSONA_REQUIRED, PERSONA_NICE], ['REVIEW', PERSONA_REQUIRED, PERSONA_NICE],
+  ['QA', PERSONA_REQUIRED, PERSONA_NICE], ['AUTOMATION', PERSONA_REQUIRED, PERSONA_NICE],
+  ['MONITOR', MONITOR_REQUIRED, MONITOR_NICE],
 ];
 
 const slack = async (method, token, params = {}) => {
@@ -36,7 +45,7 @@ const slack = async (method, token, params = {}) => {
 
 let problems = 0;
 console.log('APP TOKENS & SCOPES');
-for (const [name, required] of APPS) {
+for (const [name, required, nice] of APPS) {
   const token = env[`SLACK_BOT_TOKEN_${name}`];
   if (!token || token.includes('REPLACE_ME')) {
     console.log(`  ✗ ${name.padEnd(11)} token missing from .env`); problems++; continue;
@@ -47,11 +56,13 @@ for (const [name, required] of APPS) {
   }
   const granted = scopes.split(',').map((s) => s.trim()).filter(Boolean);
   const missing = required.filter((s) => !granted.includes(s));
+  const absent = nice.filter((s) => !granted.includes(s));
   if (missing.length) {
     console.log(`  ✗ ${name.padEnd(11)} ${body.user} — MISSING: ${missing.join(', ')}`); problems++;
   } else {
     console.log(`  ✓ ${name.padEnd(11)} ${body.user} (${body.user_id})`);
   }
+  if (absent.length) console.log(`      note: not granted (only needed once public) — ${absent.join(', ')}`);
 }
 
 const appToken = env.SLACK_APP_TOKEN_MONITOR;
