@@ -12,6 +12,15 @@
         ]
       },
       {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/dryrun-guard.js",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "^mcp__gitlab__(create_issue|update_issue|create_label|update_label|delete_label)$",
         "hooks": [
           {
