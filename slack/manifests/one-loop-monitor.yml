@@ -24,6 +24,8 @@ oauth_config:
       - channels:history     # message.channels events -> SQLite mirror
       - reactions:read       # reaction_added events + reactions.get fallback approvals
       - app_mentions:read    # humans can @one-loop-monitor to ask for status
+      - channels:manage      # create the #oneloop-* channels (conversations.create)
+      - channels:write.invites  # invite the persona bots + humans (conversations.invite)
 settings:
   event_subscriptions:
     bot_events:
