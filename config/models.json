@@ -7,10 +7,10 @@
     "heavy": "claude-opus-5"
   },
   "loops": {
-    "pm": "light",
+    "pm": "heavy",
     "designer": "standard",
     "devloop": "heavy",
-    "codereview": "standard",
+    "codereview": "heavy",
     "qa": "heavy",
     "automation": "standard",
     "orchestrator": "heavy"
