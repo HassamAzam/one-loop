@@ -15,6 +15,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/sleep-cap.js",
+            "timeout": 10
+          }
+        ],
+        "matcher": "^Bash$"
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/dryrun-guard.js",
             "timeout": 10
           }

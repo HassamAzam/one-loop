@@ -54,6 +54,18 @@ expect_deny "unverifiable/illegal label swap denied"
 run label-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__update_issue","tool_input":{"issue_iid":"8441","description":"x"}}'
 expect_allow "update_issue without labels passes through"
 
+# 4b. Sleep cap: a long blocking sleep burns the run and the MR never gets opened.
+run sleep-cap.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sleep 240; tail -12 /tmp/devserver-3000.log"}}'
+expect_deny "long blocking sleep denied"
+run sleep-cap.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sleep 5m"}}'
+expect_deny "sleep with minute suffix denied"
+run sleep-cap.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test && sleep 5"}}'
+expect_allow "short polling sleep allowed"
+run sleep-cap.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -m \"do not sleep 900 here\""}}'
+expect_allow "the word sleep inside a commit message is not a sleep"
+run sleep-cap.js "" '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sleep 600"}}'
+expect_allow "role gate: sleep-cap no-ops without ONELOOP_ROLE"
+
 # 5. Git guard: force push denied; protected target denied; clean push allowed
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --force origin hassam/ticket-8441-fix"}}'
 expect_deny "git push --force denied"

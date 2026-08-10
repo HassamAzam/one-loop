@@ -75,8 +75,19 @@ Protocol, in order:
 2. RESUME CHECK: if branch hassam/ticket-${item.iid}-* already has an open MR, skip
    implementation — jump to fixing review comments / demo / label swap as needed.
 3. PLAN + IMPLEMENT per your skills (planning-methodology first). Small commits, lint clean.
-4. VERIFY: run the relevant tests and exercise the change against the dev server on your
-   PORT before opening the MR.
+4. VERIFY, PROPORTIONATELY. Match the effort to the risk of the change — do NOT boot the
+   dev server by reflex. It takes minutes to compile and is the single biggest waste of a
+   run when the change cannot possibly need it.
+   - Static/markup-only change (an aria-label, a copy string, a className, a constant):
+     lint the changed file, confirm the symbols you used exist, and confirm the pattern
+     matches existing precedent in the repo. That is ENOUGH. Do not start a dev server.
+   - Logic, state, API, query or migration change: run the relevant unit/integration
+     tests. Boot the dev server only if the behaviour genuinely cannot be judged
+     without exercising it in a browser.
+   NEVER poll with long sleeps. If you do start a server, give it ONE bounded wait (up to
+   ~60s); if it is not ready by then, say so in your report and move on — a slow compile
+   is not a reason to fail the ticket. You have a wall-clock budget and burning it here
+   means the MR never gets opened, which is the only outcome that actually matters.
 5. MR: open it from your branch to ${baseBranch ?? 'the Minor/Major-correct base'} with
    metadata + change log per the mr-metadata and mr-change-logger skills. Never merge it.
 6. SWAP: In Progress -> In Review. Your MR narration goes on the MR; nothing on the ticket
