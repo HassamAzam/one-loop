@@ -370,16 +370,30 @@ function usage() {
 function state() {
   const now = Date.now();
 
+  // A loop's last_error survives until its NEXT run overwrites it. The
+  // orchestrator only runs every ~3h, so after a restart that fixed the cause
+  // its old error sits on the dashboard looking live for hours. Anything whose
+  // last_run predates the current supervisor process is reported as stale, so
+  // "failed before the restart, not retried yet" cannot be misread as "failing".
+  const supStart = row<{ ts: string }>(
+    "SELECT ts FROM events WHERE event = 'supervisor_start' ORDER BY id DESC LIMIT 1");
+  const supStartMs = supStart ? parseTs(supStart.ts) : 0;
+
   const heartbeats = rows<{ loop: string; last_run: string | null; last_ok: string | null; last_error: string | null }>(
     'SELECT * FROM heartbeats').map((h) => {
     const age = h.last_run ? (now - parseTs(h.last_run)) / 1000 : Infinity;
     const exp = EXPECTED_S[h.loop] || 600;
+    const ranThisProcess = h.last_run ? parseTs(h.last_run) >= supStartMs : false;
     return {
       ...h,
       age_s: Number.isFinite(age) ? Math.round(age) : null,
       expected_s: exp,
       // amber past 1.25x schedule, red past 2x (matches the loop_dead rule)
       status: age < 1.25 * exp ? 'green' : age < 2 * exp ? 'amber' : 'red',
+      stale: !ranThisProcess,
+      // Only surface an error the CURRENT process actually produced.
+      last_error: ranThisProcess ? h.last_error : null,
+      pre_restart_error: !ranThisProcess && h.last_error ? h.last_error : null,
     };
   });
 

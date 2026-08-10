@@ -9,6 +9,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { feedPickup, feedStart, feedDone } from './lib/feed.js';
 import {
   BASE_ENV, READONLY_DISALLOWED, ROOT, mcpServersFor, resolveModel, type LoopName,
 } from './config.js';
@@ -240,6 +241,8 @@ export async function runScan(loop: LoopSpec): Promise<WorkItem[]> {
       cacheTicket(item.iid, await issueLabels(item.iid));
     } catch { /* cache is advisory */ }
   }
+  // Narrate the pickup. Silent when nothing was found — see lib/feed.ts.
+  await feedPickup(loop.name, items);
   return items;
 }
 
@@ -301,6 +304,10 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
     loop: loop.name, ticket: item.iid, event: 'worker_start',
     detail: JSON.stringify({ kind: item.kind, runId }),
   });
+  await feedStart(loop.name, item.iid, {
+    title: item.title, branch: ctx.branch, baseBranch: ctx.baseBranch,
+    sizeLabel: ctx.sizeLabel, port: ctx.port,
+  });
 
   const { result } = await runSession({
     loop: loop.name,
@@ -319,6 +326,7 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
   });
 
   handleGateMarkers(loop.name, item.iid, result);
+  await feedDone(loop.name, item.iid, result);
 
   // Refresh the board mirror after the worker (labels may have swapped).
   try {
