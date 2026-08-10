@@ -26,10 +26,19 @@ oauth_config:
       - app_mentions:read    # humans can @one-loop-monitor to ask for status
       - channels:manage      # create the #oneloop-* channels (conversations.create)
       - channels:write.invites  # invite the persona bots + humans (conversations.invite)
+      # Private-channel equivalents: the One Loop channels start PRIVATE and are
+      # converted to public later. chat:write alone covers posting for every
+      # persona, but the monitor also reads (history mirror, conversations.info,
+      # reaction fallback), so it needs the groups:* counterparts. Harmless to
+      # keep after the channels go public.
+      - groups:read          # conversations.info / list on private channels
+      - groups:history       # message mirror while channels are private
+      - groups:write         # invite bots + humans into private channels
 settings:
   event_subscriptions:
     bot_events:
       - message.channels
+      - message.groups        # same mirror while the channels are still private
       - reaction_added
       - app_mention
   interactivity:

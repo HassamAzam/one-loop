@@ -128,7 +128,41 @@ const wsId = env.WS_MANAGEMENT_CHANNEL && !env.WS_MANAGEMENT_CHANNEL.includes('R
 const allChannels = [...Object.entries(resolved).map(([k, v]) => [k, v.id]),
                      ...(wsId ? [['ws_management', wsId]] : [])];
 
+// Public channels: each bot self-joins (conversations.join, needs channels:join).
+// PRIVATE channels: self-join is impossible by design — the monitor invites the
+// others with groups:write, and if that is not granted yet we print the one
+// /invite line a human can paste into the channel instead.
 for (const [key, id] of allChannels) {
+  const info = await call('conversations.info', ADMIN, { channel: id }, false);
+  const isPrivate = info.ok ? Boolean(info.channel.is_private) : false;
+  if (!info.ok) console.log(`  (could not read #${key}: ${info.error})`);
+
+  if (isPrivate) {
+    const botHandles = PERSONAS
+      .filter((p) => env[`SLACK_BOT_TOKEN_${p}`] && !env[`SLACK_BOT_TOKEN_${p}`].includes('REPLACE_ME'))
+      .map((p) => `@oneloop${p.toLowerCase()}`);
+    if (DRY) { console.log(`  #${key} is PRIVATE — would invite ${botHandles.length} bots`); continue; }
+
+    // Resolve each persona's own user id, then invite them all in one call.
+    const ids = [];
+    for (const p of PERSONAS) {
+      const t = env[`SLACK_BOT_TOKEN_${p}`];
+      if (!t || t.includes('REPLACE_ME')) continue;
+      const who = await call('auth.test', t, {});
+      if (who.ok) ids.push(who.user_id);
+    }
+    const r = await call('conversations.invite', ADMIN, { channel: id, users: ids.join(',') });
+    if (r.ok) {
+      console.log(`  invited ${ids.length} bots -> #${key} (private)`);
+    } else if (r.error === 'already_in_channel') {
+      console.log(`  all bots already in #${key}`);
+    } else {
+      console.log(`  #${key} (private): ${r.error}`);
+      console.log(`    paste this in the channel instead:  /invite ${botHandles.join(' ')}`);
+    }
+    continue;
+  }
+
   for (const persona of PERSONAS) {
     const token = env[`SLACK_BOT_TOKEN_${persona}`];
     if (!token || token.includes('REPLACE_ME')) continue;
