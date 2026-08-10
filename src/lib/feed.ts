@@ -205,12 +205,25 @@ export async function feedBlocked(
   bump(loop, 'blocked');
   const who = (mentions?.length ? mentions : responsible(loop)).filter(Boolean);
   const why = oneLine(reason, 200);
-  logEvent({ loop, ticket: iid, event: 'feed_blocked', detail: why });
+
+  // A blocker is STICKY: the condition that caused it (a permission wall, a
+  // missing credential, a human gate) persists until a person clears it, and
+  // the loop re-runs every few minutes. Paging on every re-discovery turns the
+  // pager into noise and teaches everyone to mute it — which costs you the one
+  // alert that mattered. So: page once per (loop, ticket), then stay quiet for
+  // BLOCK_REPEAT_MS. A DIFFERENT ticket or loop still pages immediately.
+  const repeat = isRepeatBlocker(loop, iid);
+  logEvent({
+    loop, ticket: iid, event: repeat ? 'feed_blocked_repeat' : 'feed_blocked', detail: why,
+  });
 
   const p = await poster();
   if (!p) return;
   await safe('blocked', loop, iid, async () => {
+    // The root is an EDIT of one existing message, so it never notifies —
+    // always keep it current so the board reads correctly at a glance.
     if (p.postStatus) await p.postStatus(loop, iid, `${prefix()}:rotating_light: BLOCKED — ${why}`);
+    if (repeat) return;                    // still blocked, already paged — say nothing more
     if (p.postThread) {
       await p.postThread(loop, 'feed', iid, `${prefix()}:rotating_light: *blocked, needs a human* — ${why}`);
     }
@@ -218,6 +231,38 @@ export async function feedBlocked(
     // reason inline, so nobody has to open the feed to know what broke.
     if (p.postAlert) await p.postAlert(`${prefix()}:rotating_light: [#${iid}] ${loop} is BLOCKED — ${why}`, who);
   });
+}
+
+/** Minimum gap between blocker pages for the SAME loop+ticket. */
+const BLOCK_REPEAT_MS = Number(process.env.ONELOOP_BLOCK_REPEAT_MS) > 0
+  ? Number(process.env.ONELOOP_BLOCK_REPEAT_MS) : 30 * 60_000;
+
+const lastBlock = new Map<string, number>();
+
+/**
+ * Has this exact (loop, ticket) already paged inside the window?
+ *
+ * Backed by the events table as well as memory, so a supervisor restart does
+ * not re-page every open blocker — restarts are frequent while the system is
+ * being brought up, and that is precisely when the spam is worst.
+ */
+function isRepeatBlocker(loop: string, iid: number): boolean {
+  const key = `${loop}:${iid}`;
+  const now = Date.now();
+  const cached = lastBlock.get(key);
+  if (cached !== undefined && now - cached < BLOCK_REPEAT_MS) return true;
+  if (cached === undefined) {
+    try {
+      const row = db.prepare(
+        `SELECT ts FROM events WHERE loop = ? AND ticket = ? AND event = 'feed_blocked'
+         ORDER BY id DESC LIMIT 1`,
+      ).get(loop, iid) as { ts: string } | undefined;
+      const prev = row ? Date.parse(row.ts) || 0 : 0;
+      if (prev && now - prev < BLOCK_REPEAT_MS) { lastBlock.set(key, prev); return true; }
+    } catch { /* advisory — never block paging on a DB hiccup */ }
+  }
+  lastBlock.set(key, now);   // claim the window before the caller awaits Slack
+  return false;
 }
 
 // ------------------------------------------------------------------ handoff
