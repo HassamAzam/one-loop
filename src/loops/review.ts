@@ -27,11 +27,26 @@ const spec: LoopSpec = {
   scanTimeoutMs: 5 * MINUTES,
 
   scanPrompt:
-    `Scan GitLab project arbisoft/erp (read-only) for review work:
-1. Open issues labeled "In Review" AND "AI" that have an OPEN merge request on a branch
-   matching ${BRANCH_PREFIX}/ticket-<iid>-* -> kind "review". Put the MR iid in "hint" as "mr:<iid>".
-2. Same tickets where the MR already has your unresolved review threads AND new commits
-   pushed after your last review -> kind "re-review" (same hint format).
+    `Scan GitLab project arbisoft/erp (read-only) for review work.
+
+Follow this EXACT procedure. Do not list all merge requests — this project has
+hundreds of open MRs, the response overflows to a file, and parsing that file is
+both unreliable and a waste of the run. Always narrow the query on the server.
+
+1. list_issues with labels ["In Review","AI"], state "opened". This is a SHORT list —
+   it is the set of candidates, and the only list you should enumerate.
+2. For EACH candidate iid, in order:
+   a. list_branches with search "ticket-<iid>-" and pick the branch named
+      ${BRANCH_PREFIX}/ticket-<iid>-<slug>. No branch -> skip this ticket.
+   b. list_merge_requests with source_branch set to that EXACT branch name and
+      state "opened". Never pass a wildcard; source_branch is an exact match.
+      No open MR -> skip this ticket.
+   c. Emit kind "review", hint "mr:<mr_iid>".
+3. If that MR already carries your unresolved review threads AND has commits pushed
+   after your newest review note, emit kind "re-review" instead (same hint format).
+
+If a call returns more data than you can read directly, you have queried too broadly —
+narrow it with source_branch or search rather than grepping a dumped file.
 ${scanContract()}`,
 
   buildPrompt(ctx: WorkItemCtx): string {
