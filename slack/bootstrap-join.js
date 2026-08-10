@@ -10,7 +10,7 @@
 const { slackCall, channelId } = require('./post.js');
 
 const PERSONAS = ['pm', 'designer', 'dev', 'review', 'qa', 'automation', 'monitor'];
-const CHANNEL_KEYS = ['feed', 'design', 'approvals', 'alerts', 'ws_management'];
+const CHANNEL_KEYS = ['feed', 'design', 'approvals', 'alerts', 'management'];
 
 (async () => {
   let failures = 0;

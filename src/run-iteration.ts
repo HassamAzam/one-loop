@@ -270,9 +270,9 @@ async function tryPostToManagement(text: string): Promise<boolean> {
   try {
     const mod: any = await import(join(ROOT, 'slack', 'post.js'));
     const slackCall = mod.slackCall ?? mod.default?.slackCall;
-    if (typeof slackCall === 'function' && process.env.WS_MANAGEMENT_CHANNEL) {
+    if (typeof slackCall === 'function' && process.env.ONELOOP_MANAGEMENT_CHANNEL) {
       await slackCall('monitor', 'chat.postMessage', {
-        channel: process.env.WS_MANAGEMENT_CHANNEL,
+        channel: process.env.ONELOOP_MANAGEMENT_CHANNEL,
         text,
       });
       return true;

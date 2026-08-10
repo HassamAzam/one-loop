@@ -72,19 +72,19 @@ agent session, prompt, or transcript.
 
 Create four **public** channels by hand (30 seconds): `#oneloop-feed`,
 `#oneloop-design`, `#oneloop-approvals`, `#oneloop-alerts`. The fifth,
-`ws-management`, already exists. Public is a deliberate choice — anyone on
+`oneloop-management`, already exists. Public is a deliberate choice — anyone on
 the team can audit the agents.
 
 Grab each channel id (open the channel → channel name → **About** tab →
 bottom of the modal, `C0…`) and fill `config/slack-channels.json`:
 
 ```json
-{ "feed": "C…", "design": "C…", "approvals": "C…", "alerts": "C…", "ws_management": "C…" }
+{ "feed": "C…", "design": "C…", "approvals": "C…", "alerts": "C…", "management": "C…" }
 ```
 
 The plan-era env vars (`ONELOOP_FEED_CHANNEL`, `ONELOOP_DESIGN_CHANNEL`,
 `ONELOOP_APPROVALS_CHANNEL`, `ONELOOP_ALERTS_CHANNEL`,
-`WS_MANAGEMENT_CHANNEL`) override the JSON when set.
+`ONELOOP_MANAGEMENT_CHANNEL`) override the JSON when set.
 
 ## 4. Join the bots to the channels
 
@@ -93,7 +93,7 @@ node slack/bootstrap-join.js
 ```
 
 Self-joins all seven bots into every configured public channel via
-`conversations.join`. If `ws-management` (or anything) is private there is no
+`conversations.join`. If `oneloop-management` (or anything) is private there is no
 API self-join — `/invite @one-loop-monitor` etc. by hand.
 
 ## 5. Fill the human roster

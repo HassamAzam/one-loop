@@ -72,7 +72,7 @@ if (!appToken || appToken.includes('REPLACE_ME')) {
 
 console.log('\nCHANNELS');
 const CHANNELS = ['ONELOOP_FEED_CHANNEL', 'ONELOOP_DESIGN_CHANNEL',
-                  'ONELOOP_APPROVALS_CHANNEL', 'ONELOOP_ALERTS_CHANNEL', 'WS_MANAGEMENT_CHANNEL'];
+                  'ONELOOP_APPROVALS_CHANNEL', 'ONELOOP_ALERTS_CHANNEL', 'ONELOOP_MANAGEMENT_CHANNEL'];
 for (const key of CHANNELS) {
   const id = env[key];
   if (!id || id.includes('REPLACE_ME')) {

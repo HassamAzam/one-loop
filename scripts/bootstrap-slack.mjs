@@ -51,7 +51,8 @@ const call = async (method, token, params = {}, post = true) => {
   return res.json();
 };
 
-// The channels One Loop needs. ws_management is pre-existing — never created here.
+// Every channel One Loop needs. All five are its own — nothing posts into the
+// team's existing channels, so the fleet can be run (and muted) in isolation.
 const WANTED = [
   { key: 'feed', name: 'oneloop-feed', envKey: 'ONELOOP_FEED_CHANNEL',
     purpose: 'One Loop: per-ticket status from every loop' },
@@ -61,6 +62,8 @@ const WANTED = [
     purpose: 'One Loop: human approval gates (buttons)' },
   { key: 'alerts', name: 'oneloop-alerts', envKey: 'ONELOOP_ALERTS_CHANNEL',
     purpose: 'One Loop: blockers, budget trips, stuck work' },
+  { key: 'management', name: 'oneloop-management', envKey: 'ONELOOP_MANAGEMENT_CHANNEL',
+    purpose: 'One Loop: orchestrator sprint digests + release go-ahead' },
 ];
 
 const PERSONAS = ['PM', 'DESIGNER', 'DEV', 'REVIEW', 'QA', 'AUTOMATION', 'MONITOR'];
@@ -123,10 +126,7 @@ if (!DRY && Object.keys(resolved).length) {
 
 // Invite the bots
 console.log('\nAdding persona bots');
-const wsId = env.WS_MANAGEMENT_CHANNEL && !env.WS_MANAGEMENT_CHANNEL.includes('REPLACE')
-  ? env.WS_MANAGEMENT_CHANNEL : null;
-const allChannels = [...Object.entries(resolved).map(([k, v]) => [k, v.id]),
-                     ...(wsId ? [['ws_management', wsId]] : [])];
+const allChannels = Object.entries(resolved).map(([k, v]) => [k, v.id]);
 
 // Public channels: each bot self-joins (conversations.join, needs channels:join).
 // PRIVATE channels: self-join is impossible by design — the monitor invites the

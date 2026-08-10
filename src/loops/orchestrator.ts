@@ -4,7 +4,7 @@
  * tools are absent from the request, so it cannot touch the label machine
  * even if prompted to). The supervisor pre-digests SQLite into the prompt;
  * the session cross-checks against GitLab and writes a sprint report that the
- * SUPERVISOR (not the agent) posts to ws-management.
+ * SUPERVISOR (not the agent) posts to oneloop-management.
  */
 import { MINUTES, buildSystemPrompt, type LoopSpec, type WorkItemCtx } from './common.js';
 
@@ -40,7 +40,7 @@ using the read-only tools available. Then write a Slack-formatted sprint report:
 3) Spend per loop vs budget,
 4) ETA risks for the sprint (tickets aging in-state vs sprint end),
 5) One-line health verdict.
-Be terse; this posts to the ws-management channel verbatim.`;
+Be terse; this posts to the oneloop-management channel verbatim.`;
   },
 
   systemPrompt: () => buildSystemPrompt('orchestrator', PERSONA),

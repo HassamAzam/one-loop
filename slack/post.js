@@ -7,7 +7,7 @@
 //   postStatus(loop, ticket, text)        ONE edited status root per ticket in #oneloop-feed
 //   postThread(persona, channelKey, ticket, text)  threaded event under the ticket root
 //   postAlert(text, mentions)             alert line in #oneloop-alerts (monitor persona)
-//   channelId(key)                        resolve feed|design|approvals|alerts|ws_management
+//   channelId(key)                        resolve feed|design|approvals|alerts|management
 //
 // Channel ids come from config/slack-channels.json; the plan-era env names
 // (ONELOOP_FEED_CHANNEL, ...) override when set. Thread anchors persist in the
@@ -51,7 +51,7 @@ const CHANNEL_ENV = {
   design: 'ONELOOP_DESIGN_CHANNEL',
   approvals: 'ONELOOP_APPROVALS_CHANNEL',
   alerts: 'ONELOOP_ALERTS_CHANNEL',
-  ws_management: 'WS_MANAGEMENT_CHANNEL',
+  management: 'ONELOOP_MANAGEMENT_CHANNEL',
 };
 let _channelFile = null;
 function channelFile() {
