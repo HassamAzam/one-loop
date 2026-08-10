@@ -51,6 +51,48 @@ function shellTokens(s) {
   return toks;
 }
 
+/**
+ * Split a command into segments on shell separators that are OUTSIDE quotes.
+ *
+ * Splitting the raw string on /&&|\|\||;|\||\n/ before tokenizing cuts through
+ * quoted strings: a multi-line commit message, or one containing ';' or '|',
+ * yields a fragment with an unbalanced quote, the tokenizer throws, and the
+ * guard denies a legitimate command. Observed in the wild on
+ *   git commit -m "fix(training): ...<newline><newline>body"
+ * which is the shape of every conventional commit with a body.
+ *
+ * Returns an array of segment strings; a segment that cannot be tokenized is
+ * still reported to the caller by rethrowing, so genuinely malformed input is
+ * not silently allowed.
+ */
+function shellSegments(s) {
+  const segs = [];
+  let cur = '', inS = false, inD = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inS) { cur += c; if (c === "'") inS = false; continue; }
+    if (inD) {
+      cur += c;
+      if (c === '\\' && i + 1 < s.length) { cur += s[++i]; continue; }
+      if (c === '"') inD = false;
+      continue;
+    }
+    if (c === "'") { inS = true; cur += c; continue; }
+    if (c === '"') { inD = true; cur += c; continue; }
+    if (c === '\\' && i + 1 < s.length) { cur += c + s[++i]; continue; }
+    // separators, only reachable when not inside quotes
+    if (c === '\n' || c === ';') { segs.push(cur); cur = ''; continue; }
+    if (c === '&' && s[i + 1] === '&') { segs.push(cur); cur = ''; i++; continue; }
+    if (c === '|') {
+      if (s[i + 1] === '|') i++;
+      segs.push(cur); cur = ''; continue;
+    }
+    cur += c;
+  }
+  segs.push(cur);
+  return segs;
+}
+
 function currentBranch(cwd) {
   try {
     const res = spawnSync('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'],
@@ -77,7 +119,7 @@ async function sizeLabel() {
 
 function guardBash(command, r, cwd) {
   if (!command.includes('git')) C.allow();
-  for (const rawSegment of command.split(/&&|\|\||;|\||\n/)) {
+  for (const rawSegment of shellSegments(command)) {
     const segment = rawSegment.trim();
     if (!segment) continue;
     let toks;

@@ -61,6 +61,16 @@ run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","to
 expect_deny "push to protected branch denied"
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin hassam/ticket-8441-fix"}}'
 expect_allow "clean push to hassam/* allowed"
+
+# Regression: a conventional commit with a multi-line body used to be DENIED.
+# guardBash split the raw command on /;|\||\n/ BEFORE tokenizing, cutting
+# through the quoted message and leaving an unbalanced quote, so the tokenizer
+# threw and the guard refused a valid commit. Separators inside quotes must be
+# ignored (shellSegments).
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -q -m \"fix(training): give the dashboard filter button an accessible name\n\nUses the existing LABELS constant; no behaviour change.\""}}'
+expect_allow "commit with multi-line message allowed (quoted newline not a separator)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -m \"chore: tidy; refactor | cleanup\""}}'
+expect_allow "commit message containing ; and | allowed"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git checkout -b qa/tmp"}}'
 expect_deny "non-devloop write-git denied"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git log --oneline -5"}}'
