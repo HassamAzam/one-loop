@@ -19,6 +19,23 @@ import { logEvent } from './db.js';
 
 const ERP = process.env.ERP_REPO ?? join(homedir(), 'Documents', 'erp');
 const WT = process.env.WT_ROOT ?? join(homedir(), 'Documents', 'one-loop-worktrees');
+
+/**
+ * Bot identity for everything the fleet produces.
+ *
+ * Two separate things decide "who did this" on GitLab, and both must point at
+ * the bot or the work still looks like Hassam's:
+ *   1. the PUSHER  — whoever owns the token in GITLAB_TOKEN (use a project
+ *      access token; GitLab creates a project_<id>_bot_<hash> user for it)
+ *   2. the AUTHOR  — git's user.name/user.email at commit time, which without
+ *      this would silently inherit Hassam's ~/.gitconfig
+ * Set per worktree rather than globally so nothing about his own git setup
+ * changes. GIT_AUTHOR_EMAIL should be the bot's @noreply address so GitLab
+ * links the commits to the bot user rather than leaving them unattributed.
+ */
+const BRANCH_PREFIX = process.env.ONELOOP_BRANCH_PREFIX ?? 'oneloop';
+const GIT_AUTHOR_NAME = process.env.ONELOOP_GIT_AUTHOR_NAME ?? 'One Loop';
+const GIT_AUTHOR_EMAIL = process.env.ONELOOP_GIT_AUTHOR_EMAIL ?? '';
 const PORTS_FILE = join(ROOT, 'state', 'ports.json');
 const POOL = (process.env.PORT_POOL ?? '8000,8001,8002').split(',').map(Number);
 
@@ -54,7 +71,10 @@ export function leaseWorktree(iid: number, slug: string, base: 'dev' | 'stage'):
   writeLeases(leases);
 
   const dir = join(WT, `ticket-${iid}`);
-  const branch = `hassam/ticket-${iid}-${slug}`;
+  // Bot namespace, not a human's. Everything the fleet produces should be
+  // attributable to the fleet at a glance — in the branch list, in `git log`,
+  // and in the MR author column. git-guard allows oneloop/<ticket> already.
+  const branch = `${BRANCH_PREFIX}/ticket-${iid}-${slug}`;
   if (!existsSync(dir)) {
     mkdirSync(WT, { recursive: true });
     git(['fetch', 'origin', base]);
@@ -66,6 +86,25 @@ export function leaseWorktree(iid: number, slug: string, base: 'dev' | 'stage'):
     } else {
       git(['worktree', 'add', '-b', branch, dir, `origin/${base}`]);
     }
+    // Author every commit as the bot, scoped to this worktree only. Without
+    // this, commits inherit ~/.gitconfig and land under Hassam's name even
+    // though a bot token pushed them.
+    try {
+      execFileSync('git', ['-C', dir, 'config', 'user.name', GIT_AUTHOR_NAME]);
+      if (GIT_AUTHOR_EMAIL) {
+        execFileSync('git', ['-C', dir, 'config', 'user.email', GIT_AUTHOR_EMAIL]);
+      } else {
+        logEvent({
+          loop: 'supervisor', ticket: iid, event: 'git_identity_incomplete',
+          detail: 'ONELOOP_GIT_AUTHOR_EMAIL unset — commits will carry the bot ' +
+            'name but the machine default email, so GitLab cannot attribute them ' +
+            'to the bot user. Set it to the project access token bot address.',
+        });
+      }
+    } catch (e) {
+      logEvent({ loop: 'supervisor', ticket: iid, event: 'git_identity_failed', detail: String(e) });
+    }
+
     // Own node_modules per worktree — the ERP dev server needs it.
     try {
       execFileSync('npm', ['ci'], { cwd: dir, stdio: 'inherit' });
