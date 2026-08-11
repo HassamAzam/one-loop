@@ -1,7 +1,10 @@
 {
   "_comment": "loop -> [skill names] vendored under skills/<name>/SKILL.md. Loop keys use the canonical ONELOOP_ROLE names (devloop = dev loop, codereview = review loop). Skill files are read at prompt-build time; a missing skill logs a warning and the prompt notes its absence instead of failing the iteration.",
   "pm": [],
-  "designer": ["designer", "design-agent"],
+  "designer": [
+    "designer",
+    "design-agent"
+  ],
   "devloop": [
     "planning-methodology",
     "pick-base-branch",
@@ -12,10 +15,15 @@
     "script-writing-standards",
     "util-reuse-methodology",
     "mr-metadata",
-    "mr-change-logger"
+    "mr-change-logger",
+    "create-demo"
   ],
-  "codereview": ["erp-code-review"],
-  "qa": ["create-demo"],
+  "codereview": [
+    "erp-code-review"
+  ],
+  "qa": [
+    "create-demo"
+  ],
   "automation": [],
   "orchestrator": []
 }

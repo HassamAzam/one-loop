@@ -174,6 +174,77 @@
          border:1px solid var(--line);background:var(--pane);box-shadow:0 6px 20px rgba(0,0,0,.5)}
   .toast.ok{border-color:var(--green);color:#7ee2a0}
   .toast.err{border-color:var(--red);color:#ffb4ad}
+
+  /* ---------- keyboard focus must stay visible everywhere ---------- */
+  button:focus-visible,select:focus-visible,input:focus-visible,[tabindex]:focus-visible{
+    outline:2px solid var(--blue);outline-offset:2px}
+
+  /* ---------- per-session activity panel (Agents cards) ---------- */
+  .actwrap{margin-top:9px;border-top:1px solid var(--line2);padding-top:7px;
+           display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+  .actrow{display:flex;gap:6px;flex-wrap:wrap}
+  .actbtn{background:none;border:1px solid var(--line2);color:var(--muted);padding:2px 8px;font-size:11px}
+  .actbox{width:100%;max-height:210px;overflow:auto;border:1px solid var(--line2);
+          border-radius:5px;background:#0d1117;padding:6px}
+  .actbox[hidden]{display:none !important}
+  .acttable{font-size:11px}
+  .acttable td{padding:1px 8px 1px 0;vertical-align:top}
+  .mono{white-space:pre-wrap;word-break:break-word;color:var(--fg)}
+
+  /* ---------- skills tab ---------- */
+  .skbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .why{color:var(--muted);font-size:11.5px;line-height:1.55;margin:0 0 9px;max-width:100ch;
+       white-space:normal}
+  .why b{color:var(--fg);font-weight:700}
+  .wrap{white-space:normal;word-break:break-word}
+  .ex{display:block;color:var(--muted);font-size:11px;white-space:pre-wrap;
+      word-break:break-word;max-width:74ch}
+  .hint{display:inline-block;border:1px solid #1d4b2a;background:#10281a;color:#7ee2a0;
+        border-radius:4px;padding:0 5px;font-size:11px;white-space:normal;word-break:break-word}
+  .cnt{color:var(--amber);font-weight:700}
+  .txbtn{font-size:11px;padding:1px 8px;white-space:nowrap}
+  .rawdump{background:#0d1117;border:1px solid var(--line2);border-radius:5px;padding:8px;
+           max-height:50vh;overflow:auto;font-size:11px;white-space:pre;margin:0}
+  .miniwrap{display:inline-block;vertical-align:middle;background:var(--line2);border-radius:2px;
+            height:6px;width:52px;overflow:hidden;margin-left:6px}
+  .miniwrap .b{height:6px;background:var(--blue)}
+
+  /* ---------- transcript drawer ---------- */
+  .tx{position:fixed;inset:0;z-index:95;display:flex;justify-content:flex-end;
+      background:rgba(1,4,9,.62)}
+  .tx[hidden]{display:none !important}
+  .txbox{background:var(--pane);border-left:1px solid var(--line);width:min(980px,100%);
+         height:100%;display:flex;flex-direction:column;max-width:100%}
+  .txhead{padding:9px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;
+          align-items:baseline;flex-wrap:wrap}
+  .txhead .who{font-weight:700;color:#fff}
+  .txbar{padding:7px 14px;border-bottom:1px solid var(--line2);display:flex;gap:8px;
+         align-items:center;flex-wrap:wrap}
+  .txbody{flex:1 1 auto;overflow:auto;padding:12px 14px 40px}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+  .seg button{border:none;border-radius:0;background:#0d1117;color:var(--muted);padding:3px 10px}
+  .seg button[aria-pressed=true]{background:#1f3350;color:#fff}
+  .seg button:focus-visible{outline-offset:-2px}
+  .txe{margin:0 0 11px;border-left:2px solid var(--line2);padding:0 0 0 10px;max-width:100%}
+  .txe .k{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);
+          display:block;margin-bottom:2px}
+  .txe.text{border-left-color:var(--blue)}
+  .txe.thinking{border-left-color:var(--purple)}
+  .txe.user{border-left-color:var(--orange)}
+  .txe.result{border-left-color:var(--line)}
+  .txe.final{border:1px solid var(--green);border-radius:6px;background:#10281a;padding:10px 12px}
+  .txe.final .k{color:#7ee2a0}
+  .prose{white-space:pre-wrap;word-break:break-word;line-height:1.62;max-width:82ch;
+         font:13.5px/1.62 ui-sans-serif,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+  .txtool{font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;
+          word-break:break-word;color:var(--muted)}
+  .txtool .n{color:var(--blue)}
+  .txtool .t{color:var(--line);margin-right:6px}
+  .clamp{max-height:14em;overflow:hidden;
+         -webkit-mask-image:linear-gradient(#000 72%,transparent);
+         mask-image:linear-gradient(#000 72%,transparent)}
+  .more{font-size:11px;padding:0 6px;margin-top:4px;color:var(--blue);border-color:var(--line2)}
+  mark{background:#4a3a00;color:#ffdf5d;border-radius:2px;padding:0 1px}
 </style>
 
 <header>
@@ -192,6 +263,7 @@
     <button data-tab="board" aria-selected="false">Board</button>
     <button data-tab="quota" aria-selected="false">Quota<span class="badge" id="b-quota">—</span></button>
     <button data-tab="events" aria-selected="false">Events<span class="badge" id="b-block">0</span></button>
+    <button data-tab="skills" aria-selected="false">Skills<span class="badge" id="b-skills">—</span></button>
   </nav>
 </header>
 
@@ -237,7 +309,7 @@
           <thead><tr>
             <th>agent</th><th>ticket</th><th>model</th><th>result</th>
             <th class="num">turns</th><th class="num">final context</th><th class="barcell"></th>
-            <th class="num">in</th><th class="num">out</th><th class="num">ended</th>
+            <th class="num">in</th><th class="num">out</th><th class="num">ended</th><th></th>
           </tr></thead>
           <tbody id="recent"></tbody>
         </table></div>
@@ -382,6 +454,24 @@
         <div class="tw"><table><tbody id="ev"></tbody></table></div></div>
     </div>
   </section>
+
+  <!-- ============================= SKILLS ============================= -->
+  <!-- Where the agents are struggling. Loaded on demand from /api/friction —
+       never on the 5 s poll, because it reads transcripts off disk. -->
+  <section data-tab="skills" hidden>
+    <div class="skbar">
+      <b>Where the agents are struggling</b>
+      <span class="muted">last</span>
+      <select id="sk-days" aria-label="window in days">
+        <option value="1">1 day</option>
+        <option value="7" selected>7 days</option>
+        <option value="30">30 days</option>
+      </select>
+      <button id="sk-refresh">Refresh</button>
+      <span id="sk-meta" class="muted" style="font-size:11px"></span>
+    </div>
+    <div id="sk-body" class="grid"></div>
+  </section>
 </main>
 
 <div id="modal" class="modal" hidden>
@@ -394,6 +484,30 @@
       <button id="mcancel">Cancel</button>
       <button id="mok" class="danger">Confirm</button>
     </div>
+  </div>
+</div>
+<!-- Transcript reader. Opened on demand from a session card, the recent-sessions
+     table, or a Skills row. Everything inside is model-written text or ticket
+     content and is escaped before it is inserted. -->
+<div id="tx" class="tx" hidden>
+  <div class="txbox" role="dialog" aria-label="session transcript" aria-modal="false">
+    <div class="txhead">
+      <span id="tx-title" class="who">transcript</span>
+      <span class="spacer"></span>
+      <button id="tx-close" aria-label="close transcript">Close ✕</button>
+      <span id="tx-sub" class="muted" style="font-size:11px;flex:1 1 100%"></span>
+    </div>
+    <div class="txbar">
+      <span class="seg" role="group" aria-label="filter transcript">
+        <button data-txf="all" aria-pressed="true">all</button>
+        <button data-txf="text" aria-pressed="false">agent text</button>
+        <button data-txf="tools" aria-pressed="false">tools</button>
+      </span>
+      <input id="tx-q" type="search" placeholder="search this transcript"
+             autocomplete="off" spellcheck="false" style="width:230px" aria-label="search transcript">
+      <span id="tx-count" class="muted" style="font-size:11px"></span>
+    </div>
+    <div class="txbody" id="tx-list" tabindex="0"></div>
   </div>
 </div>
 <div id="toast"></div>
@@ -449,7 +563,7 @@ function setHTML(id, html) {
 }
 
 // ---------------------------------------------------------------- tabs
-const TABS = ['overview', 'agents', 'board', 'quota', 'events'];
+const TABS = ['overview', 'agents', 'board', 'quota', 'events', 'skills'];
 function currentTab() {
   const h = (location.hash || '').replace('#', '');
   if (TABS.includes(h)) return h;
@@ -466,6 +580,9 @@ function setTab(name, push) {
     s.hidden = s.dataset.tab !== name;
   });
   if (name === 'quota') drawSparks();
+  // Skills reads transcripts off disk, so it loads once on first view and then
+  // only when you ask for it. It is deliberately outside the 5 s poll.
+  if (name === 'skills' && FR.at === null && !FR.loading) loadFriction();
 }
 document.querySelectorAll('nav button').forEach((b) =>
   b.addEventListener('click', () => setTab(b.dataset.tab, true)));
@@ -678,9 +795,10 @@ function ctxMini(s) {
 function actPanel(s) {
   const id = s.session_id;
   const open = openSessions.has(id);
-  return '<div class="actwrap">'
+  return '<div class="actwrap"><div class="actrow">'
     + '<button class="actbtn" onclick="toggleSession(\'' + esc(id) + '\')">'
     + (open ? '▾ hide activity' : '▸ what is it doing?') + '</button>'
+    + '<button class="actbtn" data-tx="' + esc(id) + '">▤ read transcript</button></div>'
     + '<div class="actbox" id="act-' + esc(id) + '"' + (open ? '' : ' hidden') + '></div></div>';
 }
 
@@ -1056,6 +1174,7 @@ function renderAgents(s, c) {
     td(fmt(x.input_tokens), 'num'),
     td(fmt(x.output_tokens), 'num'),
     td(elapsed(x.ended_at) + ' ago', 'num'),
+    td(txOpenBtn(x.session_id)),
   ])).join('') || trow([td('<span class="muted">no finished sessions recorded yet</span>')]));
 
   // ---- control widgets ----
@@ -1207,6 +1326,925 @@ function renderEvents(s) {
     td('<span class="muted">' + esc((e.detail || '').slice(0, 120)) + '</span>'),
   ])).join('') || trow([td('<span class="muted">no events yet</span>')]));
 }
+
+// ==================================================================
+// SKILLS TAB — where the skills and prompts are failing
+//
+// Everything below reads /api/friction, which is built by another part of the
+// fleet and may ship fields under names this file did not guess. So: never
+// index a field directly, never assume a section exists, and never let a
+// missing key blank the tab. A signal the server does not report says so.
+// This tab is loaded ON DEMAND — it must never join the 5 s poll.
+// ==================================================================
+
+/** First present value among candidate keys. */
+function fpick(o, keys, dflt) {
+  if (!o || typeof o !== 'object') return dflt;
+  for (const k of keys) {
+    const v = o[k];
+    if (v !== undefined && v !== null && v !== '') return v;
+  }
+  return dflt;
+}
+/** null = signal not reported at all; [] = reported and empty. The difference matters. */
+function farr(o, keys) {
+  if (!o || typeof o !== 'object') return null;
+  for (const k of keys) {
+    const v = o[k];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object' && Array.isArray(v.rows)) return v.rows;
+    if (v && typeof v === 'object' && Array.isArray(v.items)) return v.items;
+  }
+  return null;
+}
+/** Strict: null/''/[]/true must not coerce to 0 and read as a real measurement. */
+const fnum = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+/** Seconds, from either a *_s or a *_ms style key. */
+function fsec(o, secKeys, msKeys) {
+  const s = fnum(fpick(o, secKeys, null));
+  if (s !== null) return s;
+  const m = fnum(fpick(o, msKeys || [], null));
+  return m === null ? null : m / 1000;
+}
+function fsession(o) {
+  let v = fpick(o, ['session_id', 'session', 'sid', 'example_session', 'last_session_id',
+                    'worst_session', 'session_ids', 'sessions'], null);
+  if (Array.isArray(v)) v = v[0];
+  if (v && typeof v === 'object') v = fpick(v, ['session_id', 'id'], null);
+  return (typeof v === 'string' && v) ? v : null;
+}
+const floop = (o) => String(fpick(o, ['loop', 'agent', 'role', 'skill'], '—'));
+/** "3h ago" when the timestamp parses, the raw string when it does not. */
+function fago(v) {
+  if (!v) return '<span class="muted">—</span>';
+  const t = parseTs(v);
+  if (isNaN(t)) return '<span class="muted">' + esc(String(v)) + '</span>';
+  return '<span class="muted" title="' + esc(String(v)) + '">' + dur((Date.now() - t) / 1000)
+    + ' ago</span>';
+}
+/** Any value to one short readable line. */
+function fline(v, max) {
+  if (v === undefined || v === null) return '';
+  let s;
+  if (typeof v === 'string') s = v;
+  else { try { s = JSON.stringify(v); } catch (_) { s = String(v); } }
+  s = s.replace(/\s+/g, ' ').trim();
+  const n = max || 220;
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+/** Size cell — bytes when a byte-ish key is present, otherwise the raw count. */
+function fsize(o) {
+  for (const k of ['bytes', 'result_bytes', 'size_bytes', 'output_bytes', 'overflow_bytes']) {
+    if (fnum(o && o[k]) !== null) return bytes(Number(o[k]));
+  }
+  for (const k of ['chars', 'characters', 'length', 'tokens', 'items', 'results', 'rows', 'count']) {
+    if (fnum(o && o[k]) !== null) {
+      return fmt(Number(o[k])) + ' <span class="muted">' + k + '</span>';
+    }
+  }
+  return '<span class="muted">—</span>';
+}
+function txOpenBtn(id, label) {
+  if (!id || typeof id !== 'string') return '';
+  return '<button class="txbtn" data-tx="' + esc(id) + '">' + esc(label || 'transcript') + '</button>';
+}
+
+const SK_MISSING = '<div class="dim">this monitor build does not report this signal yet — '
+  + 'restart the dashboard once /api/friction ships it</div>';
+
+function skPane(title, why, body) {
+  return '<div class="pane wide"><h2>' + esc(title) + '</h2>'
+    + '<p class="why">' + why + '</p>' + body + '</div>';
+}
+function skTable(head, body, emptyMsg) {
+  if (!body) return '<div class="green">' + esc(emptyMsg) + '</div>';
+  return '<div class="tw"><table><thead><tr>' + head + '</tr></thead><tbody>' + body
+    + '</tbody></table></div>';
+}
+const th = (t, cls) => '<th' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(t) + '</th>';
+
+/** The hint is the actionable half of every finding: it names the file to edit.
+ *  Long, and worth reading in full, so it wraps rather than truncating. */
+function skHint(o) {
+  const h = fpick(o, ['hint', 'fix', 'suggestion', 'action'], null);
+  return h ? '<span class="hint">' + esc(String(h)) + '</span>'
+           : '<span class="muted">—</span>';
+}
+
+// ---- 0. the roll-up: which file to open first ----------------------------
+// /api/friction already ranks every signal by the artefact you would edit.
+// That ranking is the whole point of the tab, so it leads.
+function skRecommend(f) {
+  const why = 'Every signal below, rolled up to <b>the file you would actually open</b>. '
+    + 'Score is severity-weighted: repeated guard denials, turn burn, blocked wall-clock, retry '
+    + 'storms and oversized queries all feed it. Start at the top — the loop prompt carries the '
+    + 'full weight of its signals, its skills a share, because a missing rule can live in either.';
+  const list = farr(f, ['recommendations', 'recommend', 'ranked']);
+  if (list === null) return skPane('Fix these first', why, SK_MISSING);
+  const body = list.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const art = String(fpick(r, ['artefact', 'file', 'path'], '—'));
+    const kind = String(fpick(r, ['kind', 'type'], '') || '');
+    const score = fnum(fpick(r, ['score', 'weight', 'rank'], null));
+    const sig = fpick(r, ['signals', 'reasons', 'why'], null);
+    const chips = Array.isArray(sig)
+      ? sig.map((s) => '<span class="chip">' + esc(fline(s, 60)) + '</span>').join(' ')
+      : esc(fline(sig, 200));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td('<code class="wrap">' + esc(art) + '</code>', 'wrap'),
+      td(kind ? '<span class="muted">' + esc(kind) + '</span>' : ''),
+      td(score === null ? '<span class="muted">—</span>'
+        : '<span class="' + (score >= 100 ? 'red' : score >= 40 ? 'amber' : 'muted') + '">'
+          + score + '</span>', 'num'),
+      td(chips, 'wrap'),
+    ]);
+  }).join('');
+  return skPane('Fix these first', why, skTable(
+    th('loop') + th('open this') + th('kind') + th('score', 'num') + th('because'),
+    body, 'Nothing is scoring friction in this window — the prompts are holding up.'));
+}
+
+// ---- 1. guards: the headline. A repeat denial is a missing sentence in a skill.
+function skGuards(f) {
+  const why = 'A guard that fires over and over is not a security win — it is a <b>prompt gap</b>. '
+    + 'The agent did not know the rule, tried anyway, and lost the turn to a denial. Each row is a '
+    + 'sentence that belongs in the skill or persona named in the hint.';
+  const list = farr(f, ['guards', 'guard_denials', 'guard_families', 'denials', 'repeat_guards',
+                        'guard_hits', 'guards_tripped']);
+  if (list === null) return skPane('Guards the agents keep tripping', why, SK_MISSING);
+  const body = list.map((g) => {
+    if (!g || typeof g !== 'object') return '';
+    const fam = fpick(g, ['family', 'guard', 'guard_family', 'rule', 'reason_family'], null);
+    // The API ships the evidence as example_reason (what the guard said) plus
+    // example_segment (the command it said it about); either may be empty.
+    const reason = fpick(g, ['example_reason', 'reason', 'message'], null);
+    const seg = fpick(g, ['example_segment', 'segment', 'example', 'command', 'input'], null);
+    const tools = fpick(g, ['tools', 'tool'], null);
+    const n = fnum(fpick(g, ['count', 'n', 'hits', 'fires', 'times', 'total'], null));
+    // sessions is DERIVED server-side (guard rows carry no session id), so it is
+    // reported as an approximation and never linked to a transcript.
+    const sess = fnum(fpick(g, ['sessions', 'session_count'], null));
+    const tkt = fpick(g, ['example_ticket', 'ticket', 'iid'], null);
+    const detail = [
+      seg ? '$ ' + fline(seg, 200) : '',
+      reason ? fline(reason, 240) : '',
+      Array.isArray(tools) && tools.length ? 'via ' + tools.map((t) => fline(t, 50)).join(', ') : '',
+      tkt ? 'e.g. #' + tkt : '',
+    ].filter(Boolean).map(esc).join('\n');
+    return trow([
+      td('<span class="lbl">' + esc(floop(g)) + '</span>'),
+      td('<span class="wrap">' + esc(fline(fam || reason, 90)) + '</span>', 'wrap'),
+      td(n === null ? '<span class="muted">—</span>' : '<span class="cnt">' + n + '&times;</span>', 'num'),
+      td(sess === null ? '<span class="muted">—</span>'
+        : '<span class="muted" title="derived: guard rows carry no session id">~' + sess + '</span>', 'num'),
+      td(fago(fpick(g, ['last_seen', 'last', 'last_ts', 'latest', 'last_at', 'ts'], null))),
+      td('<span class="ex">' + detail + '</span>', 'wrap'),
+      td(skHint(g), 'wrap'),
+    ]);
+  }).join('');
+  return skPane('Guards the agents keep tripping', why, skTable(
+    th('loop') + th('guard family') + th('count', 'num') + th('runs', 'num') + th('last seen')
+      + th('what it tried') + th('edit this'),
+    body, 'No repeated denials in this window — the prompts are matching the guardrails.'));
+}
+
+// ---- 2. turn hogs
+function skTurns(f) {
+  const why = 'Turns are the budget. A run that spends dozens of them proving a one-line change is '
+    + 'safe — or dies at the turn ceiling — is a <b>proportionality</b> failure: the skill never '
+    + 'said how much verification the risk deserved. Open the transcript and see where they went.';
+  const raw = fpick(f, ['turn_hogs', 'turns', 'long_runs', 'burned_turns'], null);
+  const list = farr(f, ['turn_hogs', 'turns', 'long_runs', 'burned_turns', 'max_turns',
+                        'turn_burn', 'hogs']);
+  if (list === null) return skPane('Runs that burned turns', why, SK_MISSING);
+  const thresh = fnum(raw && raw.threshold_turns);
+  const considered = fnum(raw && raw.sessions_considered);
+  const head = thresh === null ? why
+    : why + ' <span class="muted">Flagged at <b>' + thresh + '+</b> turns (top decile'
+      + (considered === null ? '' : ' of ' + considered + ' sessions') + ') or an errored exit.</span>';
+  const body = list.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const n = fnum(fpick(r, ['turns', 'num_turns', 'turn_count', 'count', 'n'], null));
+    const sub = String(fpick(r, ['subtype', 'result', 'status', 'outcome'], '') || '');
+    const maxed = /max_turn|limit|error/i.test(sub);
+    const secs = fsec(r, ['duration_s', 'seconds', 'elapsed_s', 'wall_s', 'runtime_s'],
+                         ['duration_ms', 'ms', 'elapsed_ms']);
+    const ticket = fpick(r, ['ticket', 'issue', 'iid'], null);
+    // why = top-decile | errored | top-decile+errored — the classification, not prose.
+    const cause = String(fpick(r, ['why', 'note', 'reason'], '') || '');
+    const cost = fnum(fpick(r, ['cost_usd', 'cost'], null));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td(ticket ? '#' + esc(String(ticket)) : ''),
+      td(n === null ? '<span class="muted">—</span>' : '<span class="cnt">' + n + '</span>', 'num'),
+      td(secs === null ? '<span class="muted">—</span>' : dur(secs), 'num'),
+      td(cost === null ? '<span class="muted">—</span>' : '$' + cost.toFixed(2), 'num'),
+      td(sub ? '<span class="' + (maxed ? 'red' : 'muted') + '">' + esc(sub) + '</span>'
+             : '<span class="muted">—</span>'),
+      td(cause ? '<span class="' + (/errored/.test(cause) ? 'amber' : 'muted') + '">'
+        + esc(cause) + '</span>' : ''),
+      td(fago(fpick(r, ['started_at', 'ended_at', 'ended', 'ts', 'last_seen'], null))),
+      td(skHint(r), 'wrap'),
+      td(txOpenBtn(fsession(r), 'read')),
+    ]);
+  }).join('');
+  return skPane('Runs that burned turns', head, skTable(
+    th('loop') + th('ticket') + th('turns', 'num') + th('wall', 'num') + th('cost', 'num')
+      + th('result') + th('flagged as') + th('when') + th('edit this') + th(''),
+    body, 'No turn hogs in this window.'));
+}
+
+// ---- 3. waiting
+function skWaiting(f) {
+  const why = 'Wall-clock the fleet spent asleep: <code>sleep</code> calls, dev servers, polling '
+    + 'loops. Minutes spent waiting on a server to confirm a trivial edit is the clearest '
+    + '<b>proportionality</b> signal there is — the skill should name a cheaper check.';
+  // Shape: { total_est_s, by_loop:[…], worst:[…] } — a per-loop roll-up plus the
+  // individual commands that cost the most. Both are worth showing: the roll-up
+  // tells you which prompt to edit, the worst list shows the exact command to ban.
+  const raw = fpick(f, ['wasted_wall_clock', 'waiting', 'wait', 'sleeps', 'idle'], null);
+  const list = farr(f, ['wasted_wall_clock', 'waiting', 'wait', 'sleeps', 'sleep', 'idle',
+                        'wait_time', 'waits', 'dev_servers', 'waiting_by_loop'])
+    || (raw && Array.isArray(raw.by_loop) ? raw.by_loop : null);
+  if (list === null) return skPane('Time spent waiting', why, SK_MISSING);
+  const grand = fsec(raw || {}, ['total_est_s', 'total_s', 'total_seconds'], ['total_ms']);
+  const head = grand === null ? why
+    : why + ' <span class="muted">Estimated from the commands themselves — <b>'
+      + dur(grand) + '</b> of blocking waits in this window.</span>';
+
+  const body = list.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const total = fsec(r, ['est_sleep_s', 'total_s', 'seconds', 'wait_s', 'sleep_s'],
+                          ['total_ms', 'ms', 'wait_ms']);
+    const calls = fnum(fpick(r, ['commands', 'calls', 'count', 'n', 'sleeps'], null));
+    const boots = fnum(fpick(r, ['dev_server_starts', 'dev_servers', 'boots'], null));
+    const polls = fnum(fpick(r, ['log_polls', 'polls'], null));
+    const capped = fnum(fpick(r, ['sleeps_blocked_by_guard', 'blocked'], null));
+    const sess = fnum(fpick(r, ['sessions', 'session_count'], null));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td(total === null ? '<span class="muted">—</span>'
+        : '<span class="' + (total >= 600 ? 'red' : total >= 120 ? 'amber' : 'muted') + '">'
+          + dur(total) + '</span>', 'num'),
+      td(calls === null ? '<span class="muted">—</span>' : String(calls), 'num'),
+      td(sess === null ? '<span class="muted">—</span>' : String(sess), 'num'),
+      td(boots === null ? '<span class="muted">—</span>'
+        : '<span class="' + (boots > 0 ? 'amber' : 'muted') + '">' + boots + '</span>', 'num'),
+      td(polls === null ? '<span class="muted">—</span>' : String(polls), 'num'),
+      td(capped === null ? '<span class="muted">—</span>' : String(capped), 'num'),
+      td(skHint(r), 'wrap'),
+    ]);
+  }).join('');
+  const summary = skTable(
+    th('loop') + th('blocked', 'num') + th('commands', 'num') + th('runs', 'num')
+      + th('dev-server boots', 'num') + th('log polls', 'num') + th('capped', 'num')
+      + th('edit this'),
+    body, 'Nothing sat waiting in this window.');
+
+  // The individual worst offenders — the actual command text is the evidence.
+  const worst = (raw && Array.isArray(raw.worst)) ? raw.worst : [];
+  const wbody = worst.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const s = fsec(r, ['est_sleep_s', 'seconds', 'sleep_s'], ['ms']);
+    const kinds = fpick(r, ['kinds', 'kind'], null);
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td(fpick(r, ['ticket'], null) ? '#' + esc(String(r.ticket)) : ''),
+      td(s === null ? '<span class="muted">—</span>'
+        : '<span class="' + (s >= 300 ? 'red' : 'amber') + '">' + dur(s) + '</span>', 'num'),
+      td(Array.isArray(kinds)
+        ? kinds.map((k) => '<span class="chip">' + esc(fline(k, 24)) + '</span>').join(' ')
+        : esc(fline(kinds, 40)), 'wrap'),
+      td(fago(fpick(r, ['ts', 'last_seen'], null))),
+      td('<span class="ex">$ ' + esc(fline(fpick(r, ['command', 'example', 'detail'], null), 260))
+        + '</span>', 'wrap'),
+      td(txOpenBtn(fsession(r), 'read')),
+    ]);
+  }).join('');
+  const worstPane = wbody
+    ? '<h2 style="margin-top:14px">The commands that cost the most</h2>'
+      + '<p class="why">Each row is one command that blocked the run. If the fix is obvious to you '
+      + 'reading it here, it belongs as a sentence in that loop&rsquo;s prompt.</p>'
+      + skTable(th('loop') + th('ticket') + th('blocked', 'num') + th('kind') + th('when')
+        + th('command') + th(''), wbody, '')
+    : '';
+  return skPane('Time spent waiting', head, summary + worstPane);
+}
+
+// ---- 4. retry storms
+function skRetries(f) {
+  const why = 'The same call, repeated with the same input. The agent is stuck and the prompt gave '
+    + 'it no exit — say what to do when a call keeps failing, and when to stop and report instead.';
+  // Shape: { by_tool:[…], repeated_commands:[…] }. by_tool is "one tool dominated
+  // one run"; repeated_commands is the sharper signal — the SAME command text
+  // re-issued, which is an agent stuck in a loop with no exit rule.
+  const raw = fpick(f, ['retry_storms', 'retries', 'repeats', 'storms'], null);
+  const byTool = farr(f, ['retry_storms', 'retries', 'repeats', 'repeated_calls', 'storms',
+                          'loops_detected'])
+    || (raw && Array.isArray(raw.by_tool) ? raw.by_tool : null);
+  if (byTool === null) return skPane('Retry storms', why, SK_MISSING);
+
+  const same = (raw && Array.isArray(raw.repeated_commands)) ? raw.repeated_commands : [];
+  const sbody = same.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const n = fnum(fpick(r, ['count', 'repeats', 'n', 'times'], null));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td('<span class="blue">' + esc(fline(fpick(r, ['tool', 'tool_name', 'name'], '—'), 40)) + '</span>'),
+      td(n === null ? '<span class="muted">—</span>'
+        : '<span class="cnt">' + n + '&times;</span>', 'num'),
+      td('<span class="ex">$ ' + esc(fline(fpick(r, ['command', 'example', 'input'], null), 240))
+        + '</span>', 'wrap'),
+      td(skHint(r), 'wrap'),
+      td(txOpenBtn(fsession(r), 'read')),
+    ]);
+  }).join('');
+  const samePane = sbody
+    ? skTable(th('loop') + th('tool') + th('repeats', 'num') + th('the identical call')
+        + th('edit this') + th(''), sbody, '')
+    : '<div class="green">No byte-identical call was repeated in this window.</div>';
+
+  const body = byTool.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const n = fnum(fpick(r, ['count', 'repeats', 'n', 'times', 'calls'], null));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td(fpick(r, ['ticket'], null) ? '#' + esc(String(r.ticket)) : ''),
+      td('<span class="blue">' + esc(fline(fpick(r, ['tool', 'tool_name', 'name'], '—'), 60)) + '</span>'),
+      td(n === null ? '<span class="muted">—</span>' : '<span class="cnt">' + n + '&times;</span>', 'num'),
+      td(fago(fpick(r, ['last_seen', 'ts', 'last'], null))),
+      td('<span class="ex">' + esc(fline(fpick(r, ['example', 'sample', 'input', 'command'], null), 220))
+        + '</span>', 'wrap'),
+      td(txOpenBtn(fsession(r), 'read')),
+    ]);
+  }).join('');
+  return skPane('Retry storms', why,
+    samePane
+    + '<h2 style="margin-top:14px">One tool dominating one run</h2>'
+    + '<p class="why">Not always a fault — but a run that is 90% one tool is usually hunting for '
+    + 'something the prompt could have named outright. The example is a representative call.</p>'
+    + skTable(th('loop') + th('ticket') + th('tool') + th('calls in one run', 'num')
+      + th('last seen') + th('example') + th(''),
+      body, 'No single tool dominated a run in this window.'));
+}
+
+// ---- 5. oversized queries
+function skOversized(f) {
+  const why = 'A query so broad the result had to spill to a file. The run then burns itself '
+    + 'grepping its own output — and can act on the wrong row. The skill needs to say <b>filter '
+    + 'first</b>: name the fields, the state, the page size.';
+  // Shape: { total, rows:[{loop, source_tool, overflows, sessions, follow_up_calls, …}] }.
+  // follow_up_calls is the damage: Read/Grep calls spent mining the spilled dump.
+  const raw = fpick(f, ['overflow', 'oversized', 'oversized_queries'], null);
+  const list = farr(f, ['oversized', 'oversized_queries', 'overflow', 'overflows', 'big_queries',
+                        'large_results', 'query_breadth']);
+  if (list === null) return skPane('Oversized queries', why, SK_MISSING);
+  const total = fnum(raw && raw.total);
+  const head = total === null ? why
+    : why + ' <span class="muted"><b>' + fmt(total) + '</b> results spilled to a file in this '
+      + 'window.</span>';
+  const body = list.map((r) => {
+    if (!r || typeof r !== 'object') return '';
+    const n = fnum(fpick(r, ['overflows', 'count', 'n'], null));
+    const follow = fnum(fpick(r, ['follow_up_calls', 'follow_ups', 'greps'], null));
+    const sess = fnum(fpick(r, ['sessions', 'session_count'], null));
+    return trow([
+      td('<span class="lbl">' + esc(floop(r)) + '</span>'),
+      td('<span class="blue">' + esc(fline(fpick(r, ['source_tool', 'tool', 'tool_name', 'name'],
+        '—'), 60)) + '</span>', 'wrap'),
+      td(n === null ? '<span class="muted">—</span>' : '<span class="cnt">' + n + '&times;</span>', 'num'),
+      td(sess === null ? '<span class="muted">—</span>' : String(sess), 'num'),
+      td(follow === null ? '<span class="muted">—</span>'
+        : '<span class="' + (follow >= 20 ? 'red' : follow > 0 ? 'amber' : 'muted') + '">'
+          + follow + '</span>', 'num'),
+      td(fago(fpick(r, ['last_seen', 'ts', 'last', 'at'], null))),
+      td(skHint(r), 'wrap'),
+      td(txOpenBtn(fsession(r), 'read')),
+    ]);
+  }).join('');
+  return skPane('Oversized queries', head, skTable(
+    th('loop') + th('the call that overflowed') + th('times', 'num') + th('runs', 'num')
+      + th('follow-up reads', 'num') + th('last seen') + th('edit this') + th(''),
+    body, 'No result overflowed in this window.'));
+}
+
+// ---- 6. tool mix
+function normMix(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const byLoop = new Map();
+  const add = (loop, tool, count) => {
+    const c = fnum(count);
+    if (!byLoop.has(loop)) byLoop.set(loop, new Map());
+    const m = byLoop.get(loop);
+    m.set(tool, (m.get(tool) || 0) + (c === null ? 0 : c));
+  };
+  const eat = (loop, tools) => {
+    if (Array.isArray(tools)) {
+      tools.forEach((t) => {
+        if (t && typeof t === 'object') {
+          add(loop, String(fpick(t, ['tool', 'name', 'tool_name'], '?')),
+              fpick(t, ['count', 'n', 'calls', 'total'], 0));
+        }
+      });
+    } else if (tools && typeof tools === 'object') {
+      Object.keys(tools).forEach((k) => {
+        const v = tools[k];
+        if (typeof v === 'number') add(loop, k, v);
+        else if (v && typeof v === 'object') add(loop, k, fpick(v, ['count', 'n', 'calls', 'total'], 0));
+      });
+    }
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((r) => {
+      if (!r || typeof r !== 'object') return;
+      const loop = floop(r);
+      const tools = fpick(r, ['top', 'tools', 'by_tool', 'counts', 'mix'], null);
+      if (tools) eat(loop, tools);
+      else add(loop, String(fpick(r, ['tool', 'name', 'tool_name'], '?')),
+               fpick(r, ['count', 'n', 'calls', 'total'], 0));
+    });
+  } else {
+    Object.keys(raw).forEach((k) => {
+      const v = raw[k];
+      if (typeof v === 'number') add('all loops', k, v);
+      else eat(k, v);
+    });
+  }
+  const out = [];
+  byLoop.forEach((m, loop) => {
+    const tools = [];
+    m.forEach((count, tool) => tools.push({ tool, count }));
+    tools.sort((a, b) => b.count - a.count);
+    out.push({ loop, total: tools.reduce((s, t) => s + t.count, 0), tools });
+  });
+  return out.sort((a, b) => b.total - a.total);
+}
+function skToolMix(f) {
+  const why = 'What each loop actually spends its calls on. A reviewer that mostly runs Bash, or a '
+    + 'dev loop that never opens a file, is a skill pointing the agent at the wrong tools.';
+  const raw = fpick(f, ['tool_mix', 'tools', 'tool_counts', 'tools_by_loop', 'toolmix',
+                        'tool_usage'], null);
+  if (!raw) return skPane('Tool mix per loop', why, SK_MISSING);
+
+  // Contract shape: [{loop, calls, sessions, top:[{tool,count}], gitlab:{read,write,…}, hint}].
+  // `calls` is the true total; `top` is only the leaders, so never sum `top` for it.
+  const direct = Array.isArray(raw) && raw.length && raw[0] && typeof raw[0] === 'object'
+    && Array.isArray(raw[0].top);
+  const mix = direct ? raw.map((r) => ({
+    loop: floop(r),
+    total: fnum(fpick(r, ['calls', 'total'], null)),
+    sessions: fnum(fpick(r, ['sessions'], null)),
+    tools: r.top.filter((t) => t && typeof t === 'object')
+      .map((t) => ({ tool: String(fpick(t, ['tool', 'name'], '?')),
+                     count: fnum(fpick(t, ['count', 'n'], null)) || 0 })),
+    gitlab: r.gitlab && typeof r.gitlab === 'object' ? r.gitlab : null,
+    hint: fpick(r, ['hint'], null),
+  })) : normMix(raw);
+  if (mix === null) return skPane('Tool mix per loop', why, SK_MISSING);
+
+  const body = mix.map((r) => {
+    const top = r.tools.slice(0, 8);
+    const max = Math.max.apply(null, top.map((t) => t.count).concat([1]));
+    const gl = r.gitlab;
+    const glCell = gl
+      ? '<span class="muted">' + fmt(fnum(gl.read) || 0) + ' read / '
+        + fmt(fnum(gl.write) || 0) + ' write</span>'
+      : '<span class="muted">—</span>';
+    return trow([
+      td('<span class="lbl">' + esc(r.loop) + '</span>'),
+      td(r.total === null ? '<span class="muted">—</span>' : fmt(r.total), 'num'),
+      td(r.sessions === undefined || r.sessions === null ? '' : String(r.sessions), 'num'),
+      td(glCell, 'num'),
+      td(top.map((t) => '<span class="chip">' + esc(fline(t.tool, 46)) + ' <b>' + t.count + '</b>'
+        + '<span class="miniwrap"><span class="b" style="width:'
+        + Math.round(100 * t.count / max) + '%"></span></span></span>').join(' ')
+        + (r.tools.length > top.length
+            ? ' <span class="muted">+' + (r.tools.length - top.length) + ' more</span>' : ''),
+        'wrap'),
+      td(r.hint ? skHint(r) : '', 'wrap'),
+    ]);
+  }).join('');
+  return skPane('Tool mix per loop', why, skTable(
+    th('loop') + th('calls', 'num') + th('runs', 'num') + th('gitlab', 'num')
+      + th('most-used tools') + th('note'),
+    body, 'No tool calls recorded in this window.'));
+}
+
+// ---- state + loader ----
+const FR = { data: null, loading: false, error: null, days: null, at: null };
+function frictionDays() {
+  const v = Number($('sk-days') && $('sk-days').value);
+  return [1, 7, 30].indexOf(v) >= 0 ? v : 7;
+}
+async function loadFriction() {
+  const d = frictionDays();
+  FR.loading = true;
+  FR.error = null;
+  renderSkills();
+  try {
+    const r = await fetch('/api/friction?days=' + d, { cache: 'no-store' });
+    const text = await r.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch (_) { j = null; }
+    if (!r.ok) {
+      throw new Error((j && (j.error || j.message))
+        || (r.status === 404
+          ? 'this monitor process has no /api/friction route — it predates the endpoint. '
+            + 'Restart the dashboard (npm run dashboard) once the route has landed.'
+          : 'HTTP ' + r.status + ' — ' + fline(text, 160)));
+    }
+    if (!j || typeof j !== 'object') throw new Error('the endpoint did not return JSON');
+    FR.data = j;
+    FR.days = d;
+    FR.at = Date.now();
+  } catch (e) {
+    FR.error = String((e && e.message) || e);
+    FR.data = null;
+    FR.at = Date.now();
+  }
+  FR.loading = false;
+  renderSkills();
+}
+
+function renderSkills() {
+  const btn = $('sk-refresh');
+  if (btn) btn.disabled = FR.loading;
+  const meta = $('sk-meta');
+
+  if (FR.loading && !FR.data) {
+    if (meta) meta.textContent = 'reading transcripts…';
+    setHTML('sk-body', '<div class="pane wide"><span class="muted">reading the event log and '
+      + 'archived transcripts…</span></div>');
+    return;
+  }
+  if (FR.error) {
+    if (meta) meta.textContent = '';
+    setHTML('sk-body', '<div class="pane wide"><h2>Friction report unavailable</h2>'
+      + '<p class="why">' + esc(FR.error) + '</p>'
+      + '<p class="why">Nothing else on the dashboard is affected — this tab is the only reader '
+      + 'of <code>/api/friction</code>.</p></div>');
+    return;
+  }
+  const f = FR.data;
+  if (!f) {
+    if (meta) meta.textContent = '';
+    setHTML('sk-body', '<div class="pane wide"><span class="muted">Press Refresh to build the '
+      + 'friction report.</span></div>');
+    return;
+  }
+
+  const sections = [skRecommend(f), skGuards(f), skTurns(f), skWaiting(f), skRetries(f),
+                    skOversized(f), skToolMix(f)];
+  // Belt and braces: if the payload matched none of the shapes above, show it raw
+  // rather than an empty tab — the data is still useful and the names are visible.
+  const anyKnown = /class="tw"|class="green"/.test(sections.join(''));
+  if (!anyKnown) {
+    sections.push('<div class="pane wide"><h2>Raw payload</h2>'
+      + '<p class="why">None of the expected sections were recognised in this response, so it is '
+      + 'shown verbatim. The field names below are what the endpoint actually returns.</p>'
+      + '<pre class="rawdump">' + esc(safeJson(f, 20000)) + '</pre></div>');
+  }
+  setHTML('sk-body', sections.join(''));
+
+  const guards = farr(f, ['guards', 'guard_denials', 'guard_families', 'denials', 'repeat_guards',
+                          'guard_hits', 'guards_tripped']);
+  const gb = $('b-skills');
+  if (gb) {
+    gb.textContent = guards === null ? '—' : String(guards.length);
+    gb.className = 'badge' + (guards && guards.length ? ' hot' : '');
+  }
+
+  const sessions = fnum(fpick(f, ['sessions', 'session_count', 'n_sessions'], null));
+  if (meta) {
+    meta.textContent = 'window: last ' + (FR.days || frictionDays()) + ' day(s)'
+      + (sessions !== null ? ' · ' + sessions + ' sessions' : '')
+      + (FR.at ? ' · loaded ' + new Date(FR.at).toLocaleTimeString() : '')
+      + ' · does not auto-refresh';
+  }
+}
+function safeJson(v, cap) {
+  let s;
+  try { s = JSON.stringify(v, null, 2); } catch (_) { s = String(v); }
+  return s.length > cap ? s.slice(0, cap) + '\n… truncated' : s;
+}
+
+if ($('sk-refresh')) $('sk-refresh').addEventListener('click', () => loadFriction());
+if ($('sk-days')) {
+  const saved = localStorage.getItem('oneloop.frictionDays');
+  if (saved && ['1', '7', '30'].indexOf(saved) >= 0) $('sk-days').value = saved;
+  $('sk-days').addEventListener('change', () => {
+    localStorage.setItem('oneloop.frictionDays', $('sk-days').value);
+    loadFriction();
+  });
+}
+
+// ==================================================================
+// TRANSCRIPT READER
+//
+// A drawer over whichever tab you were on. Opened from a session card, the
+// recent-sessions table or a Skills row; fetched on demand. Every string in
+// here is model-written text or ticket content: it is escaped on the way in,
+// and nothing is ever assigned as raw HTML.
+// ==================================================================
+const TX = { id: null, data: null, entries: [], filter: 'all', q: '', opener: null,
+             loading: false, error: null };
+const TX_CAP = 500;        // entries rendered at once
+const TX_TEXT_CAP = 20000; // characters rendered per entry
+
+function txText(v) {
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) {
+    return v.map((c) => (c && typeof c === 'object')
+      ? String(c.text || c.content || safeJson(c, 2000)) : String(c)).join('\n');
+  }
+  if (typeof v === 'object') return safeJson(v, 4000);
+  return String(v);
+}
+
+/**
+ * Fold whatever the endpoint returns into {kind, ts, tool, text} entries.
+ * Handles both a normalised entry list and a raw JSONL passthrough
+ * (records carrying message.content[] of text / tool_use / tool_result).
+ */
+function txNormalize(list) {
+  const out = [];
+  if (!Array.isArray(list)) return out;
+  for (const r of list) {
+    if (r === null || r === undefined) continue;
+    if (typeof r === 'string') { out.push({ kind: 'text', text: r }); continue; }
+    if (typeof r !== 'object') continue;
+    const ts = fpick(r, ['ts', 'timestamp', 'time', 'at'], null);
+    const type = String(fpick(r, ['kind', 'type', 'role', 'event'], '') || '').toLowerCase();
+    const msg = (r.message && typeof r.message === 'object') ? r.message : null;
+
+    if (msg && Array.isArray(msg.content)) {
+      const role = String(msg.role || type || '').toLowerCase();
+      for (const c of msg.content) {
+        if (typeof c === 'string') { out.push({ kind: role === 'user' ? 'user' : 'text', ts, text: c }); continue; }
+        if (!c || typeof c !== 'object') continue;
+        if (c.type === 'text' && c.text) {
+          out.push({ kind: role === 'user' ? 'user' : 'text', ts, text: String(c.text) });
+        } else if (c.type === 'thinking' && c.thinking) {
+          out.push({ kind: 'thinking', ts, text: String(c.thinking) });
+        } else if (c.type === 'tool_use') {
+          out.push({ kind: 'tool', ts, tool: String(c.name || 'tool'), input: c.input });
+        } else if (c.type === 'tool_result') {
+          out.push({ kind: 'result', ts, text: txText(c.content) });
+        }
+      }
+      continue;
+    }
+    if (msg && typeof msg.content === 'string') {
+      out.push({ kind: String(msg.role) === 'user' ? 'user' : 'text', ts, text: msg.content });
+      continue;
+    }
+
+    const tool = fpick(r, ['tool', 'tool_name'], null);
+    const text = fpick(r, ['text', 'result', 'content', 'message', 'summary', 'detail', 'body',
+                           'prompt'], null);
+    const isTool = (type.indexOf('tool') >= 0 && type.indexOf('result') < 0) || (tool && !text);
+    if (isTool) {
+      out.push({ kind: 'tool', ts, tool: String(tool || fpick(r, ['name'], 'tool')),
+                 input: fpick(r, ['input', 'params', 'args', 'arguments'], null),
+                 text: typeof text === 'string' ? text : null });
+    } else if (type === 'result' || type === 'final' || type === 'report') {
+      out.push({ kind: 'final', ts, text: txText(text !== null ? text : r) });
+    } else if (type === 'user' || type === 'prompt') {
+      out.push({ kind: 'user', ts, text: txText(text) });
+    } else if (type.indexOf('tool') >= 0 || type === 'tool_result') {
+      out.push({ kind: 'result', ts, text: txText(text) });
+    } else if (type === 'system' || type === 'queue-operation') {
+      out.push({ kind: 'system', ts,
+                 text: txText(text !== null ? text : fpick(r, ['operation', 'subtype'], type)) });
+    } else if (text !== null) {
+      out.push({ kind: 'text', ts, text: txText(text) });
+    }
+  }
+  // The last thing the agent said is its report — highlight exactly one entry.
+  let fin = -1;
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].kind === 'final') { fin = i; break; }
+  }
+  if (fin < 0) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i].kind === 'text' && String(out[i].text || '').trim()) { fin = i; break; }
+    }
+  }
+  if (fin >= 0) out[fin].kind = 'final';
+  return out;
+}
+
+function openTranscript(id, opener) {
+  TX.id = id;
+  TX.opener = opener || null;
+  TX.data = null;
+  TX.entries = [];
+  TX.error = null;
+  TX.q = '';
+  if ($('tx-q')) $('tx-q').value = '';
+  $('tx').hidden = false;
+  $('tx-title').textContent = 'transcript';
+  $('tx-sub').textContent = id;
+  loadTranscript(id);
+  // Move focus into the drawer, but only if it is still the drawer that is open
+  // — a close that lands before this timer must not steal focus back.
+  setTimeout(() => {
+    if ($('tx').hidden || TX.id !== id) return;
+    const c = $('tx-close');
+    if (c) c.focus();
+  }, 20);
+}
+function closeTranscript() {
+  if ($('tx').hidden) return;
+  $('tx').hidden = true;
+  const o = TX.opener;
+  TX.opener = null;
+  // Give focus back where it came from, if that node is still on the page.
+  if (o && document.contains(o) && typeof o.focus === 'function') o.focus();
+}
+
+async function loadTranscript(id) {
+  TX.loading = true;
+  $('tx-list').textContent = 'loading transcript…';
+  $('tx-count').textContent = '';
+  try {
+    const r = await fetch('/api/session/' + encodeURIComponent(id) + '/transcript',
+      { cache: 'no-store' });
+    const text = await r.text();
+    let j = null;
+    try { j = JSON.parse(text); } catch (_) { j = null; }
+    if (!r.ok) {
+      // A 404/400 here usually means this monitor process predates the route
+      // rather than that the session is unknown — say so, it is the likelier fix.
+      const msg = (j && (j.error || j.message)) || ('HTTP ' + r.status + ' — ' + fline(text, 160));
+      throw new Error(msg + (r.status === 404 || r.status === 400
+        ? ' · this monitor process may predate the transcript route — restart the '
+          + 'dashboard (npm run dashboard) to pick it up.'
+        : ''));
+    }
+    if (!j || typeof j !== 'object') throw new Error('the endpoint did not return JSON');
+    if (j.found === false) throw new Error('no archived transcript for this session');
+    TX.data = j;
+    const list = farr(j, ['entries', 'timeline', 'records', 'messages', 'items', 'events',
+                          'steps', 'lines', 'transcript']);
+    TX.entries = txNormalize(list || []);
+    if (!TX.entries.length && list === null) {
+      throw new Error('the response carried no transcript array (keys: '
+        + fline(Object.keys(j).join(', '), 200) + ')');
+    }
+  } catch (e) {
+    TX.error = String((e && e.message) || e);
+  }
+  TX.loading = false;
+  renderTxHead();
+  renderTxList();
+}
+
+function renderTxHead() {
+  const d = TX.data || {};
+  const who = fpick(d, ['agent', 'loop', 'role'], null);
+  const ticket = fpick(d, ['ticket', 'issue', 'iid'], null);
+  $('tx-title').textContent = (who ? String(who) : 'session')
+    + (ticket ? '  #' + String(ticket) : '');
+  const bits = [];
+  const loop = fpick(d, ['loop'], null);
+  if (loop && loop !== who) bits.push(String(loop));
+  const model = fpick(d, ['model'], null);
+  if (model) bits.push(String(model));
+  const turns = fnum(fpick(d, ['turns', 'num_turns'], null));
+  if (turns !== null) bits.push(turns + ' turns');
+  const sub = fpick(d, ['subtype', 'result_subtype', 'status'], null);
+  if (sub) bits.push(String(sub));
+  const started = fpick(d, ['started_at', 'started'], null);
+  if (started && !isNaN(parseTs(started))) bits.push('started ' + elapsed(started) + ' ago');
+  const p = fpick(d, ['path', 'transcript_path', 'file'], null);
+  if (p) bits.push(String(p));
+  bits.push(String(TX.id || ''));
+  $('tx-sub').textContent = bits.filter(Boolean).join('  ·  ');
+}
+
+/** Escape first, then wrap matches — never the other way round. */
+function hl(s, q) {
+  const str = String(s === null || s === undefined ? '' : s);
+  if (!q) return esc(str);
+  const hay = str.toLowerCase();
+  const needle = q.toLowerCase();
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const at = hay.indexOf(needle, i);
+    if (at < 0) { out += esc(str.slice(i)); break; }
+    out += esc(str.slice(i, at)) + '<mark>' + esc(str.slice(at, at + needle.length)) + '</mark>';
+    i = at + needle.length;
+  }
+  return out;
+}
+
+const TX_LABEL = { user: 'prompt', text: 'agent', thinking: 'thinking', tool: 'tool',
+                   result: 'tool result', final: 'final report', system: 'system' };
+
+function txSearchable(e) {
+  return (e.text || '') + ' ' + (e.tool || '')
+    + ' ' + (e.input === undefined || e.input === null ? '' : fline(e.input, 4000));
+}
+function txVisible(e) {
+  if (TX.filter === 'text') return e.kind === 'text' || e.kind === 'thinking' || e.kind === 'final';
+  if (TX.filter === 'tools') return e.kind === 'tool';
+  return true;
+}
+
+function renderTxList() {
+  const list = $('tx-list');
+  if (TX.error) {
+    list.textContent = '';
+    const p = document.createElement('div');
+    p.className = 'why';
+    p.textContent = TX.error;
+    list.appendChild(p);
+    $('tx-count').textContent = '';
+    return;
+  }
+  if (TX.loading) { list.textContent = 'loading transcript…'; return; }
+
+  const q = TX.q.trim();
+  const all = TX.entries;
+  const shown = all.filter((e) => txVisible(e)
+    && (!q || txSearchable(e).toLowerCase().indexOf(q.toLowerCase()) >= 0));
+  const capped = shown.slice(0, TX_CAP);
+
+  const html = capped.map((e, i) => {
+    const time = e.ts ? '<span class="muted" style="font-size:10px">' + esc(stepTime(e.ts))
+      + '</span> ' : '';
+    const label = '<span class="k">' + time + esc(TX_LABEL[e.kind] || e.kind) + '</span>';
+    if (e.kind === 'tool') {
+      const args = (e.input === undefined || e.input === null)
+        ? (e.text || '') : fline(e.input, 300);
+      return '<div class="txe tool"><div class="txtool"><span class="t">'
+        + esc(e.ts ? stepTime(e.ts) : '·') + '</span><span class="n">'
+        + hl(e.tool || 'tool', q) + '</span> ' + hl(fline(args, 300), q) + '</div></div>';
+    }
+    const full = String(e.text || '');
+    // A single tool result can be megabytes. Clamping is only visual, so the
+    // text itself is cut before it ever reaches the DOM.
+    const body = full.length > TX_TEXT_CAP
+      ? full.slice(0, TX_TEXT_CAP) + '\n… ' + fmt(full.length - TX_TEXT_CAP)
+        + ' more characters not shown'
+      : full;
+    const long = body.length > 1200;
+    const cls = e.kind === 'result' ? 'txtool' : 'prose';
+    return '<div class="txe ' + esc(e.kind) + '">' + label
+      + '<div class="' + cls + (long ? ' clamp' : '') + '" id="txb-' + i + '">'
+      + hl(body, q) + '</div>'
+      + (long ? '<button class="more" data-txmore="' + i + '">show all ('
+          + fmt(full.length) + ' chars)</button>' : '')
+      + '</div>';
+  }).join('');
+
+  list.innerHTML = html || '<div class="muted">'
+    + (all.length ? 'nothing matches this filter' : 'this transcript has no readable entries')
+    + '</div>';
+  $('tx-count').textContent = shown.length + ' of ' + all.length + ' entries'
+    + (shown.length > capped.length ? ' · showing first ' + TX_CAP + ', search to narrow' : '');
+}
+
+$('tx-close').addEventListener('click', closeTranscript);
+$('tx').addEventListener('click', (e) => { if (e.target === $('tx')) closeTranscript(); });
+$('tx-q').addEventListener('input', () => { TX.q = $('tx-q').value; renderTxList(); });
+document.querySelectorAll('[data-txf]').forEach((b) => {
+  b.addEventListener('click', () => {
+    TX.filter = b.getAttribute('data-txf');
+    document.querySelectorAll('[data-txf]').forEach((o) =>
+      o.setAttribute('aria-pressed', String(o === b)));
+    renderTxList();
+  });
+});
+// Escape closes the drawer — but only when the confirm modal is not on top of it.
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('tx').hidden && $('modal').hidden) closeTranscript();
+});
+// One delegated listener covers every "transcript" button, including the ones
+// re-rendered by the 5 s poll.
+document.addEventListener('click', (e) => {
+  const t = e.target && e.target.closest ? e.target.closest('[data-tx]') : null;
+  if (t) { openTranscript(t.getAttribute('data-tx'), t); return; }
+  const m = e.target && e.target.closest ? e.target.closest('[data-txmore]') : null;
+  if (m) {
+    const box = $('txb-' + m.getAttribute('data-txmore'));
+    if (box) {
+      const clamped = box.classList.toggle('clamp');
+      m.textContent = clamped ? 'show all' : 'show less';
+    }
+  }
+});
 
 // ----------------------------------------------------------------- poll
 async function tick() {

@@ -89,9 +89,21 @@ Protocol, in order:
    ~60s); if it is not ready by then, say so in your report and move on — a slow compile
    is not a reason to fail the ticket. You have a wall-clock budget and burning it here
    means the MR never gets opened, which is the only outcome that actually matters.
-5. MR: open it from your branch to ${baseBranch ?? 'the Minor/Major-correct base'} with
+5. DEMO — attach it to the MR, not just the ticket. A reviewer should be able to see the
+   change working without checking the branch out. Use the create-demo skill.
+   - User-visible change (UI, copy, layout, a flow): record a BEFORE and AFTER of the exact
+     thing the ticket describes, upload it, and embed it in the MR description under a
+     "## Demo" heading. Annotate what to look at.
+   - Change with no visible surface (a constant, an aria-label, a query optimisation, a
+     refactor): do NOT stage a video for its own sake. Put a short "## Demo" section in the
+     MR saying plainly why there is nothing to see, and give the reviewer the one command
+     or DOM assertion that proves it — e.g. the accessible name now returned, the query
+     count before and after. Proportionality applies here exactly as in step 4.
+   Post the same artefact on the ticket if the ticket asked for it. If recording fails, say
+   so in the MR in one line and continue — a missing demo never blocks the MR.
+6. MR: open it from your branch to ${baseBranch ?? 'the Minor/Major-correct base'} with
    metadata + change log per the mr-metadata and mr-change-logger skills. Never merge it.
-6. SWAP: In Progress -> In Review. Your MR narration goes on the MR; nothing on the ticket
+7. SWAP: In Progress -> In Review. Your MR narration goes on the MR; nothing on the ticket
    except required artifacts.`;
   },
 

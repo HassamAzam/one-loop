@@ -148,9 +148,39 @@ export const BASE_ENV: Record<string, string> = buildBaseEnv();
  * (space-separated) in .env so the sessions use the identical server that
  * interactive Claude Code uses on this Mac.
  */
-export function mcpServersFor(_loop: LoopName) {
+/**
+ * The GitLab credential a given loop acts under.
+ *
+ * One shared token makes every artefact on the board look like the same actor:
+ * a review comment, a QA failure note and an MR would all read as `oneloop-dev`,
+ * which destroys the one thing the persona split exists to give you — being able
+ * to tell at a glance WHICH agent did a thing. Each loop may therefore have its
+ * own project access token (its own bot user), falling back to GITLAB_TOKEN so a
+ * partially-configured fleet still runs rather than failing closed.
+ *
+ * Attribution is not the only reason. Roles can differ too: devloop needs
+ * Developer to push branches and open MRs, whereas review and qa only comment
+ * and swap labels, so they can hold a weaker token. And a token that starts
+ * misbehaving can be revoked for one loop without stopping the others.
+ */
+export function gitlabTokenFor(loop: LoopName): string {
+  const perLoop: Partial<Record<LoopName, string>> = {
+    devloop: 'GITLAB_TOKEN_DEV',
+    codereview: 'GITLAB_TOKEN_REVIEW',
+    qa: 'GITLAB_TOKEN_QA',
+    designer: 'GITLAB_TOKEN_DESIGNER',
+    pm: 'GITLAB_TOKEN_PM',
+    automation: 'GITLAB_TOKEN_AUTOMATION',
+    orchestrator: 'GITLAB_TOKEN_MONITOR',
+  };
+  const key = perLoop[loop];
+  return (key ? envOr(key, '') : '') || envOr('GITLAB_TOKEN', '');
+}
+
+export function mcpServersFor(loop: LoopName) {
   const cmd = envOr('GITLAB_MCP_CMD', 'npx');
   const args = envOr('GITLAB_MCP_ARGS', '-y @zereight/mcp-gitlab').split(/\s+/).filter(Boolean);
+  const token = gitlabTokenFor(loop);
   return {
     gitlab: {
       type: 'stdio' as const,
@@ -161,8 +191,8 @@ export function mcpServersFor(_loop: LoopName) {
         HOME: BASE_ENV.HOME,
         GITLAB_API_URL: GITLAB_HOST,
         // Both names covered: different GitLab MCP servers read different vars.
-        GITLAB_TOKEN: process.env.GITLAB_TOKEN ?? '',
-        GITLAB_PERSONAL_ACCESS_TOKEN: process.env.GITLAB_TOKEN ?? '',
+        GITLAB_TOKEN: token,
+        GITLAB_PERSONAL_ACCESS_TOKEN: token,
       },
     },
   };

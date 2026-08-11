@@ -18,6 +18,8 @@
 //   GET  /api/context      per-session context-window readings only
 //   GET  /api/events       filtered event tail (?limit=&loop=&ticket=&event=)
 //   GET  /api/controls     control-plane state + the CSRF token
+//   GET  /api/session/<id>/transcript   what the agent actually did (?limit=)
+//   GET  /api/friction     where skills/prompts are failing (?days=) — ON DEMAND
 //   POST /api/control/<action>   pause|resume|drain|undrain|dry_run_on|
 //                                dry_run_off|clear_context|reset_all
 //
@@ -31,6 +33,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { rows, row, ROOT, DB_PATH, loadEnv, readJson, parseTs } from './db';
 import { startBlockerLoop, networkState } from './blockers';
+import { readTranscript, frictionReport } from './forensics';
 import {
   ControlError, contextWindow as modelWindow, controlState, controlToken,
   controlsAvailability, dispatchControl, liveContexts, modelWindowTable,
@@ -715,6 +718,33 @@ const server = http.createServer((req, res) => {
     }
 
     if (url === '/api/state') return sendJson(res, 200, state());
+
+    // The full readable timeline of ONE session — the agent's own text,
+    // every tool call with its meaningful input, and the closing report.
+    // /api/session/<id> says what it TOUCHED; this says what it DID and why,
+    // which is what you need to judge whether the skill or prompt was any good.
+    // Bounded server-side (newest N entries, each text block truncated) so a
+    // 200k-token transcript cannot wedge the page. Must precede the
+    // /api/session/ route below, whose id pattern rejects the /transcript tail.
+    if (url.startsWith('/api/session/') && url.endsWith('/transcript')) {
+      const id = decodeURIComponent(url.slice('/api/session/'.length, -'/transcript'.length));
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) {
+        return sendJson(res, 400, { error: 'bad session id' });
+      }
+      const limit = Math.min(1000, Math.max(20, Number(q.get('limit')) || 300));
+      return sendJson(res, 200, readTranscript(id, limit));
+    }
+
+    // Where the skills and prompts are failing: guard denials that keep firing,
+    // runs that hog turns, wall-clock burned on waits, retry storms, tool mix,
+    // and tool-result overflows — each finding naming the artefact to edit.
+    //
+    // Deliberately NOT on the 5 s poll: it scans a multi-day event window.
+    // Cheap enough to hit on demand (tens of ms) and memoised for 20 s.
+    if (url === '/api/friction') {
+      const days = Math.min(90, Math.max(1, Number(q.get('days')) || 7));
+      return sendJson(res, 200, frictionReport(days));
+    }
 
     // Live activity for ONE session: what is this agent actually doing right
     // now? The session list answers "is it alive"; this answers "and doing
