@@ -600,45 +600,94 @@ function state() {
 // ---------------------------------------------------------------------------
 
 /**
- * The snapshot the /simple page polls every 5s. Deliberately narrow:
- *   sessions — anything running now, plus anything ended in the last hour
- *              (so "just finished" is still visible without a page refresh).
- *   tools    — the newest 50 pre_tool events (what tools are being called).
- *   denials  — the newest 50 guard_deny events (hooks blocking a tool call).
- *   counts   — pre_tool grouped by tool over the last hour (the "hot tools").
- *   events   — the newest 20 events of any kind (the raw firehose).
+ * Snapshot the /simple page polls every 3s. Three sections, one round trip:
+ *   running — one card per active session with the transcript tail (the "what
+ *             is this agent SAYING right now" question)
+ *   loops   — one row per loop with running-or-idle state + the previous
+ *             finished session for context
+ *   done    — recent completed tickets (session ended in last 24h)
  *
- * Reads from SQLite only — no filesystem tails, no cross-process calls. That
- * keeps the endpoint cheap enough for a 5s poll and avoids any interaction
- * with the transcript reader used by the full dashboard.
+ * Reuses liveContexts() for the context-window reading and readTranscript()
+ * for the tail. Both are used by the full dashboard already; borrowing them
+ * keeps /simple cheap and consistent with what /api/state reports.
  */
+const LOOP_ORDER = ['pm', 'designer', 'devloop', 'codereview', 'qa', 'automation', 'orchestrator'];
+
+function transcriptTail(sessionId: string, n = 5): { ts: string; kind: string; line: string }[] {
+  const t = readTranscript(sessionId, 40);
+  if (!t.found) return [];
+  const lines: { ts: string; kind: string; line: string }[] = [];
+  for (const e of t.entries) {
+    if (e.kind === 'text') lines.push({ ts: e.ts, kind: 'text', line: e.text.split('\n')[0].slice(0, 200) });
+    else if (e.kind === 'tool') lines.push({ ts: e.ts, kind: 'tool', line: `${e.name}  ${e.summary.slice(0, 160)}` });
+    else if (e.kind === 'tool_error') lines.push({ ts: e.ts, kind: 'tool_error', line: `${e.name} ERR  ${e.text.slice(0, 160)}` });
+    else if (e.kind === 'user') lines.push({ ts: e.ts, kind: 'user', line: e.text.split('\n')[0].slice(0, 200) });
+  }
+  return lines.slice(-n);
+}
+
 function simpleSnapshot() {
-  const sessions = rows<{
+  const ctxMap = liveContexts();
+
+  const activeRows = rows<{
     session_id: string; loop: string; ticket: number | null;
-    model: string | null; started_at: string; ended_at: string | null; turns: number;
-  }>(`SELECT session_id, loop, ticket, model, started_at, ended_at, turns
-      FROM sessions
-      WHERE ended_at IS NULL OR started_at > datetime('now', '-1 hour')
-      ORDER BY started_at DESC LIMIT 40`).map((s) => ({ ...s, running: !s.ended_at }));
+    model: string | null; started_at: string; turns: number;
+  }>(`SELECT session_id, loop, ticket, model, started_at, turns
+      FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 20`);
 
-  const tools = rows<{ ts: string; loop: string; tool: string | null; detail: string | null }>(
-    `SELECT ts, loop, tool, detail FROM events WHERE event = 'pre_tool'
-     ORDER BY id DESC LIMIT 50`);
+  const running = activeRows.map((s) => {
+    const ctx = ctxMap.get(s.session_id);
+    const model = ctx?.model || s.model || null;
+    const w = modelWindow(model);
+    const used = ctx ? ctx.context_tokens : null;
+    return {
+      session_id: s.session_id,
+      loop: s.loop,
+      ticket: s.ticket,
+      model: model || '(unknown)',
+      started_at: s.started_at,
+      turns: s.turns,
+      context_tokens: used,
+      context_max: w.max,
+      context_pct: used === null ? null : Math.round((100 * used) / w.max),
+      tail: transcriptTail(s.session_id, 6),
+    };
+  });
 
-  const denials = rows<{ ts: string; loop: string; tool: string | null; detail: string | null }>(
-    `SELECT ts, loop, tool, detail FROM events WHERE event = 'guard_deny'
-     ORDER BY id DESC LIMIT 50`);
+  const doneRows = rows<{
+    session_id: string; loop: string; ticket: number | null; model: string | null;
+    started_at: string; ended_at: string; turns: number; subtype: string | null;
+  }>(`SELECT session_id, loop, ticket, model, started_at, ended_at, turns, subtype
+      FROM sessions WHERE ended_at IS NOT NULL AND ticket IS NOT NULL
+      AND ended_at > datetime('now', '-24 hour')
+      ORDER BY ended_at DESC LIMIT 30`);
+  const done = doneRows.map((s) => ({
+    session_id: s.session_id, loop: s.loop, ticket: s.ticket, model: s.model,
+    ended_at: s.ended_at, turns: s.turns, subtype: s.subtype || 'unknown',
+    duration_s: Math.max(1, Math.round((parseTs(s.ended_at) - parseTs(s.started_at)) / 1000)),
+  }));
 
-  const counts = rows<{ tool: string | null; n: number }>(
-    `SELECT tool, COUNT(*) AS n FROM events
-     WHERE event = 'pre_tool' AND ts > datetime('now', '-1 hour')
-     GROUP BY tool ORDER BY n DESC LIMIT 20`);
+  const loops = LOOP_ORDER.map((loop) => {
+    const cur = running.find((r) => r.loop === loop);
+    const prev = rows<{
+      session_id: string; ticket: number | null; ended_at: string; subtype: string | null; turns: number;
+    }>(`SELECT session_id, ticket, ended_at, subtype, turns FROM sessions
+        WHERE loop = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1`, loop)[0];
+    return {
+      loop,
+      running: Boolean(cur),
+      current_ticket: cur?.ticket ?? null,
+      current_model: cur?.model ?? null,
+      current_context_pct: cur?.context_pct ?? null,
+      current_started_at: cur?.started_at ?? null,
+      last_ticket: prev?.ticket ?? null,
+      last_ended_at: prev?.ended_at ?? null,
+      last_subtype: prev?.subtype ?? null,
+      last_turns: prev?.turns ?? null,
+    };
+  });
 
-  const events = rows<{ ts: string; loop: string; event: string; tool: string | null; detail: string | null }>(
-    `SELECT ts, loop, event, tool, detail FROM events
-     ORDER BY id DESC LIMIT 20`);
-
-  return { generated_at: new Date().toISOString(), sessions, tools, denials, counts, events };
+  return { generated_at: new Date().toISOString(), running, loops, done };
 }
 
 const INDEX_PATH = path.join(ROOT, 'dashboard', 'index.html');
