@@ -9,8 +9,8 @@
  *   feedHandoff()     "devloop -> codereview: MR ready" — the line that makes
  *                     the pipeline legible, and (via a fixed marker) the thing
  *                     that wakes the next loop through slack/listener.ts.
- *   feedLoopSummary() one line an hour per loop, so a quiet loop still proves
- *                     it is alive without turning the feed into noise.
+ *   feedLoopSummary() one line every ~7.5h per loop, so a quiet loop still
+ *                     proves it is alive without turning the feed into noise.
  *   feedFromResult()  map a worker's own end-of-run markers onto the two above.
  *
  * Two message shapes, both from slack/post.js:
@@ -336,7 +336,15 @@ const zero = (): Tally => ({ scanned: 0, picked: 0, done: 0, failed: 0, blocked:
 const tallies = new Map<string, Tally>();
 const lastSummary = new Map<string, number>();
 
-const SUMMARY_MIN_MS = 3_600_000;               // at most one line per loop per hour
+// Idle heartbeat cadence: at most one "nothing to pick up" line per loop per
+// 7.5h (was 1h until 2026-08-11). Hourly was still chatty enough to train
+// people to mute the channel — 7 loops × 24h × idle = ~168 heartbeat lines/day.
+// At 7.5h each loop posts ~3 heartbeats/day, so a quiet fleet still proves it
+// is alive (absence is informative) without swamping the actual events.
+// Override with ONELOOP_SUMMARY_MIN_MS for one-off testing.
+const SUMMARY_MIN_MS = Number(process.env.ONELOOP_SUMMARY_MIN_MS) > 0
+  ? Number(process.env.ONELOOP_SUMMARY_MIN_MS)
+  : 7.5 * 3_600_000;
 
 function bump(loop: string, k: keyof Tally, n = 1): void {
   const t = tallies.get(loop) ?? zero();
@@ -380,7 +388,7 @@ function lastSummaryAt(loop: string): number {
  *
  * The rate limit is the whole design: six loops narrating every 5-minute scan
  * would post ~1,700 lines a day and everyone would mute the channel — which is
- * exactly how a real blocker gets missed. One line an hour per loop is small
+ * exactly how a real blocker gets missed. One line every 7.5h per loop is small
  * enough to stay readable and regular enough that its ABSENCE is informative.
  *
  * Returns true if it actually posted.
