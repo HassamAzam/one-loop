@@ -151,8 +151,14 @@ function buildBaseEnv(): Record<string, string> {
     const key = envOr('LITELLM_API_KEY', '');
     if (!key) throw new Error(
       'ONELOOP_PROVIDER=litellm but LITELLM_API_KEY is unset. Put it in .env.');
+    // Use ANTHROPIC_API_KEY (not AUTH_TOKEN) because settingSources: ['user']
+    // loads ~/.claude/.credentials.json — its OAuth outranks AUTH_TOKEN in the
+    // running CLI version, so the fleet silently hit api.anthropic.com and
+    // burned the Max quota. API_KEY sits above the OAuth file in precedence,
+    // so it wins even with settingSources mounted. Verified 2026-08-11 by
+    // running `claude -p` in a scrubbed env against groq/openai/gpt-oss-120b.
     env.ANTHROPIC_BASE_URL = base;
-    env.ANTHROPIC_AUTH_TOKEN = key;
+    env.ANTHROPIC_API_KEY = key;
     return env;
   }
 

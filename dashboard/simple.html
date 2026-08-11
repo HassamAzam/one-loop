@@ -6,87 +6,106 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root {
-    --bg: #0f1113; --panel: #16191d; --line: #262a2f; --text: #e6e6e6;
-    --dim: #8a8a8a; --green: #7ee2a0; --red: #ff8f85; --amber: #ffc078;
-    --blue: #7ec9ff; --purple: #c7a6ff;
+    --bg: #0f1113; --panel: #16191d; --panel2: #191d22; --line: #262a2f;
+    --text: #e6e6e6; --dim: #8a8a8a; --dim2: #b8b8b8;
+    --green: #7ee2a0; --red: #ff8f85; --amber: #ffc078; --blue: #7ec9ff;
+    --purple: #c7a6ff;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  header { padding: 12px 18px; border-bottom: 1px solid var(--line);
+    font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line);
     display: flex; align-items: baseline; justify-content: space-between;
     background: var(--panel); position: sticky; top: 0; z-index: 10; }
-  h1 { font-size: 15px; font-weight: 500; margin: 0; letter-spacing: 0.5px; }
+  h1 { font-size: 14px; font-weight: 500; margin: 0; letter-spacing: 1.5px; color: var(--dim2); }
   .meta { color: var(--dim); font-size: 12px; }
-  main { padding: 18px; max-width: 1400px; margin: 0 auto;
-    display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  section { background: var(--panel); border: 1px solid var(--line);
-    border-radius: 6px; overflow: hidden; }
-  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
-    color: var(--dim); font-weight: 600; margin: 0;
-    padding: 10px 14px; border-bottom: 1px solid var(--line); background: #191d22; }
-  .full { grid-column: 1 / -1; }
-  .body { padding: 8px 14px; max-height: 420px; overflow-y: auto; }
-  .body.tall { max-height: 560px; }
-  .empty { color: var(--dim); padding: 12px 0; font-style: italic; }
-  .row { display: grid; align-items: baseline; gap: 10px;
-    padding: 6px 0; border-bottom: 1px dashed #22262b; }
-  .row:last-child { border-bottom: 0; }
-  .rs { grid-template-columns: 100px 90px 1fr 80px 70px; }
-  .rt { grid-template-columns: 68px 90px 160px 1fr; }
-  .rh { grid-template-columns: 68px 90px 130px 1fr; }
-  .rc { grid-template-columns: 1fr 60px; padding: 3px 0; border: 0; }
-  .loop { color: var(--blue); }
+  .meta a { color: var(--blue); text-decoration: none; margin-left: 12px; }
+  main { padding: 22px; max-width: 1200px; margin: 0 auto; }
+
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 2px;
+    color: var(--dim); font-weight: 600; margin: 28px 0 12px; padding: 0; }
+  h2:first-child { margin-top: 0; }
+
+  /* Running-session cards */
+  .cards { display: grid; gap: 14px;
+    grid-template-columns: repeat(auto-fill, minmax(430px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 14px 16px; }
+  .card-head { display: flex; align-items: baseline; gap: 10px;
+    flex-wrap: wrap; margin-bottom: 10px; }
+  .loop { color: var(--blue); font-weight: 600; letter-spacing: 0.5px; }
+  .ticket { color: var(--amber); font-weight: 600; }
   .model { color: var(--purple); font-size: 12px; }
-  .ts { color: var(--dim); font-size: 12px; }
-  .tool { color: var(--amber); }
-  .live { color: var(--green); }
-  .deny { color: var(--red); }
-  .detail { color: #b8b8b8; font-size: 12px; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; }
-  .count { color: var(--green); text-align: right; }
-  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
-    background: var(--green); margin-right: 6px; }
-  .dot.stopped { background: var(--dim); }
+  .stats { color: var(--dim); font-size: 12px; margin-left: auto; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden;
+    margin: 4px 0 10px; }
+  .bar > span { display: block; height: 100%; background: var(--blue); }
+  .bar > span.warm { background: var(--amber); }
+  .bar > span.hot { background: var(--red); }
+
+  .tail { background: #0b0d0f; border-radius: 5px; padding: 8px 10px;
+    max-height: 220px; overflow-y: auto; font-size: 12.5px; line-height: 1.5; }
+  .tail .l { display: flex; gap: 8px; padding: 2px 0; }
+  .tail .t { color: var(--dim); flex: 0 0 60px; }
+  .tail .txt { color: var(--dim2); word-break: break-word;
+    white-space: pre-wrap; flex: 1 1 auto; }
+  .tail .tool .txt { color: var(--amber); }
+  .tail .tool_error .txt { color: var(--red); }
+  .tail .user .txt { color: var(--dim); font-style: italic; }
+  .tail-empty { color: var(--dim); font-style: italic; padding: 10px 0;
+    text-align: center; }
+
+  /* Loops table */
+  table { border-collapse: collapse; width: 100%; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { padding: 8px 14px; text-align: left; border-bottom: 1px solid var(--line);
+    font-size: 13px; }
+  th { background: var(--panel2); color: var(--dim); font-weight: 500;
+    text-transform: uppercase; font-size: 10.5px; letter-spacing: 1px; }
+  tr:last-child td { border-bottom: 0; }
+  .state { display: inline-flex; align-items: center; gap: 6px;
+    padding: 2px 8px; border-radius: 3px; font-size: 11.5px; }
+  .state.on { background: rgba(126, 226, 160, 0.14); color: var(--green); }
+  .state.off { background: transparent; color: var(--dim); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .dot.pulse { animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .subtype { font-size: 11.5px; padding: 1px 6px; border-radius: 3px;
+    background: rgba(126, 226, 160, 0.12); color: var(--green); }
+  .subtype.err { background: rgba(255, 143, 133, 0.14); color: var(--red); }
+  .subtype.na { background: transparent; color: var(--dim); }
+
+  .empty { color: var(--dim); font-style: italic; padding: 20px;
+    text-align: center; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; }
   a { color: var(--blue); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .foot { text-align: center; color: var(--dim); font-size: 11px;
-    padding: 12px 0 24px; }
+    padding: 22px 0 32px; }
+  kbd { background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 3px; padding: 0 5px; font-size: 11px; }
 </style>
 </head>
 <body>
 <header>
   <h1>ONE LOOP · LIVE</h1>
   <div class="meta">
-    refreshing every 5s · <span id="clock">—</span> ·
+    <span id="counts">—</span> · refreshing 3s · <span id="clock">—</span>
     <a href="/">full dashboard</a>
   </div>
 </header>
 <main>
-  <section class="full">
-    <h2>Running sessions</h2>
-    <div class="body" id="sessions"><div class="empty">loading…</div></div>
-  </section>
-  <section>
-    <h2>Recent tool calls (last 50)</h2>
-    <div class="body tall" id="tools"><div class="empty">loading…</div></div>
-  </section>
-  <section>
-    <h2>Hook denials (last 50)</h2>
-    <div class="body tall" id="denials"><div class="empty">loading…</div></div>
-  </section>
-  <section>
-    <h2>Tool usage — last hour</h2>
-    <div class="body" id="counts"><div class="empty">loading…</div></div>
-  </section>
-  <section>
-    <h2>Recent events (all types)</h2>
-    <div class="body" id="events"><div class="empty">loading…</div></div>
-  </section>
+  <h2>Running now</h2>
+  <div id="running"><div class="empty">loading…</div></div>
+
+  <h2>Loops</h2>
+  <div id="loops"><div class="empty">loading…</div></div>
+
+  <h2>Tickets done · last 24h</h2>
+  <div id="done"><div class="empty">loading…</div></div>
 </main>
 <div class="foot">
-  One Loop — simple live view · read-only · press <kbd>R</kbd> for immediate refresh
+  simple live view · <kbd>R</kbd> to refresh now · read-only
 </div>
 <script>
 const esc = (s) => String(s == null ? '' : s)
@@ -94,14 +113,111 @@ const esc = (s) => String(s == null ? '' : s)
   .replace(/"/g, '&quot;');
 const short = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const ago = (iso) => {
-  if (!iso) return '';
+  if (!iso) return '—';
   const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
   if (s < 60) return s + 's';
   if (s < 3600) return Math.floor(s / 60) + 'm';
   if (s < 86400) return Math.floor(s / 3600) + 'h';
   return Math.floor(s / 86400) + 'd';
 };
-const time = (iso) => { try { return new Date(iso).toLocaleTimeString(); } catch { return ''; } };
+const dur = (s) => {
+  if (!s) return '—';
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60), sec = s % 60;
+  return sec ? `${m}m${sec}s` : `${m}m`;
+};
+const time = (iso) => { try { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); } catch { return ''; } };
+const barClass = (pct) => pct == null ? '' : (pct >= 80 ? 'hot' : (pct >= 60 ? 'warm' : ''));
+
+function renderRunning(rows) {
+  if (!rows.length) return '<div class="empty">nothing running · supervisor is idle or the fleet is paused</div>';
+  return '<div class="cards">' + rows.map((r) => {
+    const pct = r.context_pct;
+    const bar = pct == null ? '' :
+      `<div class="bar"><span class="${barClass(pct)}" style="width:${Math.min(100, pct)}%"></span></div>`;
+    const tail = r.tail && r.tail.length ? r.tail.map((l) => `
+      <div class="l ${esc(l.kind)}">
+        <span class="t">${esc(time(l.ts))}</span>
+        <span class="txt">${esc(l.line)}</span>
+      </div>`).join('') : '<div class="tail-empty">no transcript entries yet</div>';
+    return `
+      <div class="card">
+        <div class="card-head">
+          <span class="loop">${esc(r.loop)}</span>
+          ${r.ticket ? `<span class="ticket">#${esc(r.ticket)}</span>` : ''}
+          <span class="model">${esc(r.model)}</span>
+          <span class="stats">
+            ${pct == null ? 'ctx —' : `ctx ${pct}%`} ·
+            ${r.turns || 0}t · ${esc(ago(r.started_at))}
+          </span>
+        </div>
+        ${bar}
+        <div class="tail">${tail}</div>
+      </div>
+    `;
+  }).join('') + '</div>';
+}
+
+function renderLoops(rows) {
+  const trs = rows.map((r) => {
+    if (r.running) {
+      const state = `<span class="state on"><span class="dot pulse"></span>running</span>`;
+      const ctx = r.current_context_pct == null ? '' : `${r.current_context_pct}%`;
+      return `<tr>
+        <td class="loop">${esc(r.loop)}</td>
+        <td>${state}</td>
+        <td>${r.current_ticket ? `<span class="ticket">#${esc(r.current_ticket)}</span>` : '—'}</td>
+        <td>${esc(ago(r.current_started_at))}</td>
+        <td>${esc(ctx)}</td>
+        <td class="model">${esc(short(r.current_model || '', 32))}</td>
+      </tr>`;
+    }
+    const state = `<span class="state off"><span class="dot"></span>idle</span>`;
+    const subCls = r.last_subtype === 'success' ? '' :
+      (r.last_subtype && r.last_subtype.startsWith('error') ? 'err' :
+      (r.last_subtype ? '' : 'na'));
+    const prev = r.last_ended_at
+      ? `<span class="subtype ${subCls}">${esc(r.last_subtype || '—')}</span> · ${esc(ago(r.last_ended_at))} ago`
+      : '<span class="subtype na">never</span>';
+    return `<tr>
+      <td class="loop">${esc(r.loop)}</td>
+      <td>${state}</td>
+      <td>${r.last_ticket ? `<span class="ticket">#${esc(r.last_ticket)}</span>` : '—'}</td>
+      <td>${prev}</td>
+      <td>—</td>
+      <td class="model">—</td>
+    </tr>`;
+  }).join('');
+  return `<table>
+    <thead><tr>
+      <th>Loop</th><th>State</th><th>Ticket</th><th>When</th><th>Context</th><th>Model</th>
+    </tr></thead>
+    <tbody>${trs}</tbody>
+  </table>`;
+}
+
+function renderDone(rows) {
+  if (!rows.length) return '<div class="empty">no completed tickets in the last 24h</div>';
+  const trs = rows.map((r) => {
+    const subCls = r.subtype === 'success' ? '' :
+      (r.subtype && r.subtype.startsWith('error') ? 'err' : 'na');
+    return `<tr>
+      <td class="ticket">#${esc(r.ticket)}</td>
+      <td class="loop">${esc(r.loop)}</td>
+      <td><span class="subtype ${subCls}">${esc(r.subtype)}</span></td>
+      <td>${esc(dur(r.duration_s))}</td>
+      <td>${esc(r.turns)} turns</td>
+      <td>${esc(ago(r.ended_at))} ago</td>
+      <td class="model">${esc(short(r.model || '', 32))}</td>
+    </tr>`;
+  }).join('');
+  return `<table>
+    <thead><tr>
+      <th>Ticket</th><th>Loop</th><th>Result</th><th>Duration</th><th>Turns</th><th>When</th><th>Model</th>
+    </tr></thead>
+    <tbody>${trs}</tbody>
+  </table>`;
+}
 
 async function tick() {
   document.getElementById('clock').textContent = new Date().toLocaleTimeString();
@@ -112,64 +228,15 @@ async function tick() {
     document.getElementById('clock').textContent = 'poll failed';
     return;
   }
-
-  const sessBox = document.getElementById('sessions');
-  if (!d.sessions.length) sessBox.innerHTML = '<div class="empty">no sessions in the last hour</div>';
-  else sessBox.innerHTML = d.sessions.map((s) => `
-    <div class="row rs">
-      <span class="loop"><span class="dot ${s.running ? '' : 'stopped'}"></span>${esc(s.loop)}</span>
-      <span class="ts">#${esc(s.ticket || '—')}</span>
-      <span class="model">${esc(s.model || '(unknown)')}</span>
-      <span class="ts">${esc(ago(s.started_at))} ago</span>
-      <span class="ts">${esc(s.turns || 0)}t</span>
-    </div>
-  `).join('');
-
-  const toolsBox = document.getElementById('tools');
-  if (!d.tools.length) toolsBox.innerHTML = '<div class="empty">no tool calls</div>';
-  else toolsBox.innerHTML = d.tools.map((t) => `
-    <div class="row rt">
-      <span class="ts">${esc(time(t.ts))}</span>
-      <span class="loop">${esc(t.loop)}</span>
-      <span class="tool">${esc(t.tool || '?')}</span>
-      <span class="detail">${esc(short(t.detail || '', 120))}</span>
-    </div>
-  `).join('');
-
-  const denyBox = document.getElementById('denials');
-  if (!d.denials.length) denyBox.innerHTML = '<div class="empty">no hook denials — quiet good</div>';
-  else denyBox.innerHTML = d.denials.map((e) => `
-    <div class="row rh">
-      <span class="ts">${esc(time(e.ts))}</span>
-      <span class="loop">${esc(e.loop)}</span>
-      <span class="deny">${esc(e.tool || 'hook')}</span>
-      <span class="detail">${esc(short(e.detail || '', 120))}</span>
-    </div>
-  `).join('');
-
-  const countsBox = document.getElementById('counts');
-  if (!d.counts.length) countsBox.innerHTML = '<div class="empty">no calls in the last hour</div>';
-  else countsBox.innerHTML = d.counts.map((c) => `
-    <div class="row rc">
-      <span class="tool">${esc(c.tool || '?')}</span>
-      <span class="count">${esc(c.n)}</span>
-    </div>
-  `).join('');
-
-  const eventsBox = document.getElementById('events');
-  if (!d.events.length) eventsBox.innerHTML = '<div class="empty">no events</div>';
-  else eventsBox.innerHTML = d.events.map((e) => `
-    <div class="row rh">
-      <span class="ts">${esc(time(e.ts))}</span>
-      <span class="loop">${esc(e.loop)}</span>
-      <span class="tool">${esc(e.event)}</span>
-      <span class="detail">${esc(short(e.detail || e.tool || '', 120))}</span>
-    </div>
-  `).join('');
+  document.getElementById('counts').textContent =
+    `${d.running.length} running · ${d.done.length} done`;
+  document.getElementById('running').innerHTML = renderRunning(d.running);
+  document.getElementById('loops').innerHTML = renderLoops(d.loops);
+  document.getElementById('done').innerHTML = renderDone(d.done);
 }
 
 tick();
-setInterval(tick, 5000);
+setInterval(tick, 3000);
 document.addEventListener('keydown', (e) => { if (e.key === 'r' || e.key === 'R') tick(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 </script>
