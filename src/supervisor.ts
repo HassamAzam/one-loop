@@ -400,7 +400,8 @@ logEvent({
     login: auth.hasLoginCredential,
   }),
 });
-if (!auth.billsToSubscription && process.env.ONELOOP_REQUIRE_SUBSCRIPTION === '1') {
+if ((process.env.ONELOOP_PROVIDER || 'claude').toLowerCase() !== 'litellm'
+    && !auth.billsToSubscription && process.env.ONELOOP_REQUIRE_SUBSCRIPTION === '1') {
   console.error('[auth] ONELOOP_REQUIRE_SUBSCRIPTION=1 and subscription auth is not clean — refusing to start.');
   process.exit(2);
 }

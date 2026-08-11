@@ -599,6 +599,48 @@ function state() {
 // HTTP server
 // ---------------------------------------------------------------------------
 
+/**
+ * The snapshot the /simple page polls every 5s. Deliberately narrow:
+ *   sessions — anything running now, plus anything ended in the last hour
+ *              (so "just finished" is still visible without a page refresh).
+ *   tools    — the newest 50 pre_tool events (what tools are being called).
+ *   denials  — the newest 50 guard_deny events (hooks blocking a tool call).
+ *   counts   — pre_tool grouped by tool over the last hour (the "hot tools").
+ *   events   — the newest 20 events of any kind (the raw firehose).
+ *
+ * Reads from SQLite only — no filesystem tails, no cross-process calls. That
+ * keeps the endpoint cheap enough for a 5s poll and avoids any interaction
+ * with the transcript reader used by the full dashboard.
+ */
+function simpleSnapshot() {
+  const sessions = rows<{
+    session_id: string; loop: string; ticket: number | null;
+    model: string | null; started_at: string; ended_at: string | null; turns: number;
+  }>(`SELECT session_id, loop, ticket, model, started_at, ended_at, turns
+      FROM sessions
+      WHERE ended_at IS NULL OR started_at > datetime('now', '-1 hour')
+      ORDER BY started_at DESC LIMIT 40`).map((s) => ({ ...s, running: !s.ended_at }));
+
+  const tools = rows<{ ts: string; loop: string; tool: string | null; detail: string | null }>(
+    `SELECT ts, loop, tool, detail FROM events WHERE event = 'pre_tool'
+     ORDER BY id DESC LIMIT 50`);
+
+  const denials = rows<{ ts: string; loop: string; tool: string | null; detail: string | null }>(
+    `SELECT ts, loop, tool, detail FROM events WHERE event = 'guard_deny'
+     ORDER BY id DESC LIMIT 50`);
+
+  const counts = rows<{ tool: string | null; n: number }>(
+    `SELECT tool, COUNT(*) AS n FROM events
+     WHERE event = 'pre_tool' AND ts > datetime('now', '-1 hour')
+     GROUP BY tool ORDER BY n DESC LIMIT 20`);
+
+  const events = rows<{ ts: string; loop: string; event: string; tool: string | null; detail: string | null }>(
+    `SELECT ts, loop, event, tool, detail FROM events
+     ORDER BY id DESC LIMIT 20`);
+
+  return { generated_at: new Date().toISOString(), sessions, tools, denials, counts, events };
+}
+
 const INDEX_PATH = path.join(ROOT, 'dashboard', 'index.html');
 const MAX_BODY = 64 * 1024;
 
@@ -796,6 +838,17 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/plain' });
       return res.end('ok');
     }
+
+    // Uncluttered live view (dashboard/simple.html). One page, one poll, no
+    // controls. Exists because the main dashboard has grown 6 tabs and the
+    // "what is the fleet doing RIGHT NOW" question deserves its own surface.
+    if (url === '/simple' || url === '/simple.html') {
+      const page = fs.readFileSync(path.join(ROOT, 'dashboard', 'simple.html'));
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(page);
+    }
+    if (url === '/api/simple') return sendJson(res, 200, simpleSnapshot());
+
     if (url === '/' || url === '/index.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(fs.readFileSync(INDEX_PATH));

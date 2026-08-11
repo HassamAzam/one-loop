@@ -1,5 +1,5 @@
 {
-  "_comment": "Model tier registry for One Loop. 'tiers' maps tier name -> model id. 'loops' assigns each loop a WORKER tier (scans always use the 'scan' tier). 'overrides' may pin an exact model id per loop and wins over the tier assignment — e.g. {\"qa\": \"claude-sonnet-5\"} to run QA execution on Sonnet while test-case authoring stays prompt-side. Heavy tier defaults to claude-opus-5 per the 2026-08-05 rulings.",
+  "_comment": "Per-provider model registry. Top-level tiers/loops/overrides are the shared claude-mode defaults (kept for back-compat); the 'providers' block wins for whichever ONELOOP_PROVIDER is set. Heavy defaults to claude-opus-5 in claude mode and to groq/openai/gpt-oss-120b in litellm mode (Hassam's spec 2026-08-11: heavy=GPT-OSS 120B, pings/scans=GPT-OSS 20B). Real LiteLLM ids come from litellm.arbisoft.com/v1/models — swap groq/ for cerebras/ or inhouse/ if latency or availability changes.",
   "tiers": {
     "scan": "claude-haiku-4-5-20251001",
     "light": "claude-haiku-4-5-20251001",
@@ -15,5 +15,43 @@
     "automation": "standard",
     "orchestrator": "heavy"
   },
-  "overrides": {}
+  "overrides": {},
+  "providers": {
+    "claude": {
+      "tiers": {
+        "scan": "claude-haiku-4-5-20251001",
+        "light": "claude-haiku-4-5-20251001",
+        "standard": "claude-sonnet-5",
+        "heavy": "claude-opus-5"
+      },
+      "loops": {
+        "pm": "heavy",
+        "designer": "standard",
+        "devloop": "heavy",
+        "codereview": "heavy",
+        "qa": "heavy",
+        "automation": "standard",
+        "orchestrator": "heavy"
+      },
+      "overrides": {}
+    },
+    "litellm": {
+      "tiers": {
+        "scan": "groq/openai/gpt-oss-20b",
+        "light": "groq/openai/gpt-oss-20b",
+        "standard": "groq/openai/gpt-oss-120b",
+        "heavy": "groq/openai/gpt-oss-120b"
+      },
+      "loops": {
+        "pm": "heavy",
+        "designer": "standard",
+        "devloop": "heavy",
+        "codereview": "heavy",
+        "qa": "heavy",
+        "automation": "light",
+        "orchestrator": "heavy"
+      },
+      "overrides": {}
+    }
+  }
 }

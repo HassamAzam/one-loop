@@ -98,6 +98,21 @@ const AUTH_VARS_NEVER_FORWARDED = [
 ] as const;
 
 /**
+ * Which LLM provider the fleet runs against. 'claude' is the default and keeps
+ * every existing guardrail intact (subscription auth, stripped billing vars).
+ * 'litellm' routes the SDK through an Anthropic-format proxy — we deliberately
+ * FORWARD ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN in that mode, which is
+ * exactly what the AUTH_VARS_NEVER_FORWARDED list forbids in claude mode.
+ * This is by design and mode-scoped: an accidental key in claude mode still
+ * gets deleted, and litellm mode has no subscription to protect.
+ */
+export type Provider = 'claude' | 'litellm';
+export function provider(): Provider {
+  const p = envOr('ONELOOP_PROVIDER', 'claude').toLowerCase();
+  return p === 'litellm' ? 'litellm' : 'claude';
+}
+
+/**
  * PATH for agent sessions, derived from THIS process rather than hardcoded.
  *
  * The session env replaces (never merges) the subprocess environment, so PATH
@@ -130,6 +145,17 @@ function buildBaseEnv(): Record<string, string> {
     LANG: 'en_US.UTF-8',
   };
   if (process.env.ONELOOP_ALLOW_1M_CONTEXT !== '1') env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
+
+  if (provider() === 'litellm') {
+    const base = envOr('LITELLM_BASE_URL', 'https://litellm.arbisoft.com');
+    const key = envOr('LITELLM_API_KEY', '');
+    if (!key) throw new Error(
+      'ONELOOP_PROVIDER=litellm but LITELLM_API_KEY is unset. Put it in .env.');
+    env.ANTHROPIC_BASE_URL = base;
+    env.ANTHROPIC_AUTH_TOKEN = key;
+    return env;
+  }
+
   const oauth = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   if (typeof oauth === 'string' && oauth.trim() !== '') env.CLAUDE_CODE_OAUTH_TOKEN = oauth;
   for (const v of AUTH_VARS_NEVER_FORWARDED) delete env[v];
@@ -218,10 +244,13 @@ function readJson<T>(rel: string): T {
   return JSON.parse(readFileSync(resolve(ROOT, rel), 'utf8')) as T;
 }
 
-export interface ModelsConfig {
+export interface ModelsBlock {
   tiers: Record<string, string>;
   loops: Record<string, string>;
   overrides: Record<string, string>;
+}
+export interface ModelsConfig extends ModelsBlock {
+  providers?: Partial<Record<Provider, ModelsBlock>>;
 }
 export interface LabelsConfig {
   closedSet: string[];
@@ -241,14 +270,23 @@ export const labelsConfig = (): LabelsConfig => readJson<LabelsConfig>('config/l
 export const budgetsConfig = (): Record<string, unknown> => readJson('config/budgets.json');
 export const skillMap = (): Record<string, string[]> => readJson('config/skill-map.json');
 
-/** Resolve the model id for a loop + phase. Scans always ride the scan tier. */
+/**
+ * Resolve the model id for a loop + phase. Scans always ride the scan tier.
+ *
+ * When `providers.<name>` exists in models.json it wins for that provider;
+ * otherwise the top-level tiers/loops/overrides act as the shared fallback.
+ * Keeps the file readable for a claude-only user and lets a litellm user
+ * declare a completely different set of ids in the same file.
+ */
 export function resolveModel(loop: LoopName, phase: 'scan' | 'worker'): string {
   const cfg = modelsConfig();
-  if (phase === 'scan') return cfg.tiers.scan;
-  const override = cfg.overrides?.[loop];
+  const p = provider();
+  const block: ModelsBlock = cfg.providers?.[p] ?? cfg;
+  if (phase === 'scan') return block.tiers.scan;
+  const override = block.overrides?.[loop];
   if (override && !override.startsWith('_')) return override;
-  const tier = cfg.loops?.[loop] ?? 'heavy';
-  return cfg.tiers[tier] ?? cfg.tiers.heavy;
+  const tier = block.loops?.[loop] ?? 'heavy';
+  return block.tiers[tier] ?? block.tiers.heavy;
 }
 
 /**
