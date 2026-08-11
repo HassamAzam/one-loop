@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One Loop — live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0f1113; --panel: #16191d; --line: #262a2f; --text: #e6e6e6;
+    --dim: #8a8a8a; --green: #7ee2a0; --red: #ff8f85; --amber: #ffc078;
+    --blue: #7ec9ff; --purple: #c7a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  header { padding: 12px 18px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; justify-content: space-between;
+    background: var(--panel); position: sticky; top: 0; z-index: 10; }
+  h1 { font-size: 15px; font-weight: 500; margin: 0; letter-spacing: 0.5px; }
+  .meta { color: var(--dim); font-size: 12px; }
+  main { padding: 18px; max-width: 1400px; margin: 0 auto;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; overflow: hidden; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--dim); font-weight: 600; margin: 0;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); background: #191d22; }
+  .full { grid-column: 1 / -1; }
+  .body { padding: 8px 14px; max-height: 420px; overflow-y: auto; }
+  .body.tall { max-height: 560px; }
+  .empty { color: var(--dim); padding: 12px 0; font-style: italic; }
+  .row { display: grid; align-items: baseline; gap: 10px;
+    padding: 6px 0; border-bottom: 1px dashed #22262b; }
+  .row:last-child { border-bottom: 0; }
+  .rs { grid-template-columns: 100px 90px 1fr 80px 70px; }
+  .rt { grid-template-columns: 68px 90px 160px 1fr; }
+  .rh { grid-template-columns: 68px 90px 130px 1fr; }
+  .rc { grid-template-columns: 1fr 60px; padding: 3px 0; border: 0; }
+  .loop { color: var(--blue); }
+  .model { color: var(--purple); font-size: 12px; }
+  .ts { color: var(--dim); font-size: 12px; }
+  .tool { color: var(--amber); }
+  .live { color: var(--green); }
+  .deny { color: var(--red); }
+  .detail { color: #b8b8b8; font-size: 12px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .count { color: var(--green); text-align: right; }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--green); margin-right: 6px; }
+  .dot.stopped { background: var(--dim); }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .foot { text-align: center; color: var(--dim); font-size: 11px;
+    padding: 12px 0 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ONE LOOP · LIVE</h1>
+  <div class="meta">
+    refreshing every 5s · <span id="clock">—</span> ·
+    <a href="/">full dashboard</a>
+  </div>
+</header>
+<main>
+  <section class="full">
+    <h2>Running sessions</h2>
+    <div class="body" id="sessions"><div class="empty">loading…</div></div>
+  </section>
+  <section>
+    <h2>Recent tool calls (last 50)</h2>
+    <div class="body tall" id="tools"><div class="empty">loading…</div></div>
+  </section>
+  <section>
+    <h2>Hook denials (last 50)</h2>
+    <div class="body tall" id="denials"><div class="empty">loading…</div></div>
+  </section>
+  <section>
+    <h2>Tool usage — last hour</h2>
+    <div class="body" id="counts"><div class="empty">loading…</div></div>
+  </section>
+  <section>
+    <h2>Recent events (all types)</h2>
+    <div class="body" id="events"><div class="empty">loading…</div></div>
+  </section>
+</main>
+<div class="foot">
+  One Loop — simple live view · read-only · press <kbd>R</kbd> for immediate refresh
+</div>
+<script>
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+const short = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+const ago = (iso) => {
+  if (!iso) return '';
+  const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) return Math.floor(s / 3600) + 'h';
+  return Math.floor(s / 86400) + 'd';
+};
+const time = (iso) => { try { return new Date(iso).toLocaleTimeString(); } catch { return ''; } };
+
+async function tick() {
+  document.getElementById('clock').textContent = new Date().toLocaleTimeString();
+  let d;
+  try {
+    d = await fetch('/api/simple', { cache: 'no-store' }).then((r) => r.json());
+  } catch (e) {
+    document.getElementById('clock').textContent = 'poll failed';
+    return;
+  }
+
+  const sessBox = document.getElementById('sessions');
+  if (!d.sessions.length) sessBox.innerHTML = '<div class="empty">no sessions in the last hour</div>';
+  else sessBox.innerHTML = d.sessions.map((s) => `
+    <div class="row rs">
+      <span class="loop"><span class="dot ${s.running ? '' : 'stopped'}"></span>${esc(s.loop)}</span>
+      <span class="ts">#${esc(s.ticket || '—')}</span>
+      <span class="model">${esc(s.model || '(unknown)')}</span>
+      <span class="ts">${esc(ago(s.started_at))} ago</span>
+      <span class="ts">${esc(s.turns || 0)}t</span>
+    </div>
+  `).join('');
+
+  const toolsBox = document.getElementById('tools');
+  if (!d.tools.length) toolsBox.innerHTML = '<div class="empty">no tool calls</div>';
+  else toolsBox.innerHTML = d.tools.map((t) => `
+    <div class="row rt">
+      <span class="ts">${esc(time(t.ts))}</span>
+      <span class="loop">${esc(t.loop)}</span>
+      <span class="tool">${esc(t.tool || '?')}</span>
+      <span class="detail">${esc(short(t.detail || '', 120))}</span>
+    </div>
+  `).join('');
+
+  const denyBox = document.getElementById('denials');
+  if (!d.denials.length) denyBox.innerHTML = '<div class="empty">no hook denials — quiet good</div>';
+  else denyBox.innerHTML = d.denials.map((e) => `
+    <div class="row rh">
+      <span class="ts">${esc(time(e.ts))}</span>
+      <span class="loop">${esc(e.loop)}</span>
+      <span class="deny">${esc(e.tool || 'hook')}</span>
+      <span class="detail">${esc(short(e.detail || '', 120))}</span>
+    </div>
+  `).join('');
+
+  const countsBox = document.getElementById('counts');
+  if (!d.counts.length) countsBox.innerHTML = '<div class="empty">no calls in the last hour</div>';
+  else countsBox.innerHTML = d.counts.map((c) => `
+    <div class="row rc">
+      <span class="tool">${esc(c.tool || '?')}</span>
+      <span class="count">${esc(c.n)}</span>
+    </div>
+  `).join('');
+
+  const eventsBox = document.getElementById('events');
+  if (!d.events.length) eventsBox.innerHTML = '<div class="empty">no events</div>';
+  else eventsBox.innerHTML = d.events.map((e) => `
+    <div class="row rh">
+      <span class="ts">${esc(time(e.ts))}</span>
+      <span class="loop">${esc(e.loop)}</span>
+      <span class="tool">${esc(e.event)}</span>
+      <span class="detail">${esc(short(e.detail || e.tool || '', 120))}</span>
+    </div>
+  `).join('');
+}
+
+tick();
+setInterval(tick, 5000);
+document.addEventListener('keydown', (e) => { if (e.key === 'r' || e.key === 'R') tick(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+</script>
+</body>
+</html>

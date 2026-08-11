@@ -131,6 +131,20 @@ export function checkAuth(env: NodeJS.ProcessEnv = process.env): AuthReport {
 
 /** Startup banner. Loud and unmissable when something would divert billing. */
 export function reportAuth(report: AuthReport = checkAuth()): AuthReport {
+  // Litellm mode has no Claude subscription to protect. Print a distinct banner
+  // and skip the whole subscription warning tree — those messages ("unset
+  // ANTHROPIC_AUTH_TOKEN") are actively wrong when the user opted into it.
+  const providerMode = (process.env.ONELOOP_PROVIDER || 'claude').toLowerCase();
+  if (providerMode === 'litellm') {
+    const base = process.env.LITELLM_BASE_URL || 'https://litellm.arbisoft.com';
+    const keySet = typeof process.env.LITELLM_API_KEY === 'string'
+      && process.env.LITELLM_API_KEY.trim() !== '';
+    console.log(`[auth] litellm mode — sessions route through ${base} ` +
+      `(LITELLM_API_KEY: ${keySet ? 'set' : 'MISSING'}). Subscription checks skipped.`);
+    if (!keySet) console.error('[auth] LITELLM_API_KEY is empty; sessions will fail to auth.');
+    return report;
+  }
+
   if (report.billsToSubscription) {
     console.log('[auth] subscription auth OK — sessions bill to your Claude plan ' +
       `(${report.hasOauthToken ? 'CLAUDE_CODE_OAUTH_TOKEN' : 'claude login'}), no API key in play.`);

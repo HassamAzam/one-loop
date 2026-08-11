@@ -34,8 +34,13 @@ import { db, rows, ROOT, loadEnv, readJson, parseTs } from './db';
 loadEnv();
 
 const H = 3600e3;
-const BACKOFF_MS = [0, 2 * H, 4 * H, 8 * H]; // gap required before re-alert #2, #3, #4
-const MAX_FIRES_PER_DAY = 4;
+// Quieter cadence (2026-08-11 tuning): one alert when a blocker appears, one
+// reminder 6h later, another 12h after that, then silence for the day. The old
+// [0, 2h, 4h, 8h] × 4/day let the same blocker post 4 times in 14h, which read
+// as spam even though every message was technically new. If you need noisier,
+// bump these two constants — the dedup + auto-resolve logic below still holds.
+const BACKOFF_MS = [0, 6 * H, 12 * H, 24 * H];
+const MAX_FIRES_PER_DAY = 2;
 
 // Expected seconds between heartbeats (poll interval + grace) — plan Section 5.
 const EXPECTED_S: Record<string, number> = {
@@ -146,6 +151,12 @@ interface Humans {
 function firings(): Firing[] {
   // Re-read configs each sweep so edits (Slack IDs, budget tuning) apply live.
   const humans = readJson<Humans>(path.join(ROOT, 'config', 'humans.json'), {});
+  // Env override for the primary owner mention — makes it possible to run the
+  // fleet with real @mentions before every humans.json placeholder is filled.
+  // Without this, humans.owner stays as "U_HASSAM_FILL_IN", the "skip U_*"
+  // filter below strips it, and every blocker post ends up unmentioned.
+  const envOwner = (process.env.HASSAM_SLACK_ID || '').trim();
+  if (envOwner) humans.owner = envOwner;
   // config/budgets.json is the QUOTA budget: token ceilings + reserve, not USD.
   const budgets = readJson<Record<string, any>>(path.join(ROOT, 'config', 'budgets.json'), {});
   const out: Firing[] = [];
