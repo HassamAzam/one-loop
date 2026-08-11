@@ -447,6 +447,61 @@ function usage() {
   };
 }
 
+/**
+ * The recent tool calls of a single session, newest first.
+ *
+ * Tool INPUT is what makes this readable — "Bash" tells you nothing, whereas
+ * `sleep 240; tail -12 /tmp/devserver-3000.log` tells you instantly that a run
+ * is idling on a dev server. Inputs are truncated and never rendered as HTML by
+ * the page; they contain model-written text and ticket content.
+ */
+function sessionActivity(sessionId: string) {
+  const meta = row<{
+    loop: string; agent: string | null; kind: string | null; ticket: number | null;
+    model: string | null; started_at: string; ended_at: string | null; turns: number;
+  }>(`SELECT loop, agent, kind, ticket, model, started_at, ended_at, turns
+      FROM sessions WHERE session_id = ?`, sessionId);
+
+  const steps = rows<{ ts: string; event: string; tool: string | null; detail: string | null }>(
+    `SELECT ts, event, tool, detail FROM events
+     WHERE session_id = ? AND event IN ('pre_tool','post_tool','guard_deny','label_swap',
+       'feed_blocked','worker_error','session_end','stop')
+     ORDER BY id DESC LIMIT 40`, sessionId);
+
+  return {
+    generated_at: new Date().toISOString(),
+    session_id: sessionId,
+    found: Boolean(meta),
+    ...(meta ?? {}),
+    running: Boolean(meta && !meta.ended_at),
+    steps: steps.map((s) => ({
+      ts: s.ts,
+      event: s.event,
+      tool: s.tool,
+      // One readable line: the command, path, or label change being acted on.
+      summary: summariseToolInput(s.detail),
+    })),
+  };
+}
+
+/** Pull the human-meaningful field out of a tool-input blob. */
+function summariseToolInput(detail: string | null): string {
+  if (!detail) return '';
+  let o: Record<string, unknown>;
+  try { o = JSON.parse(detail) as Record<string, unknown>; } catch { return detail.slice(0, 160); }
+  const pick = (o.command ?? o.file_path ?? o.pattern ?? o.reason ?? o.prompt
+    ?? o.description ?? o.path) as string | undefined;
+  if (typeof pick === 'string') return pick.slice(0, 200);
+  if (o.removed || o.added) return `-${JSON.stringify(o.removed)} +${JSON.stringify(o.added)}`;
+  if (o.project_id) {
+    const bits = Object.entries(o)
+      .filter(([k]) => k !== 'project_id')
+      .map(([k, v]) => `${k}=${String(Array.isArray(v) ? v.join('|') : v).slice(0, 40)}`);
+    return bits.join(' ').slice(0, 200);
+  }
+  return JSON.stringify(o).slice(0, 160);
+}
+
 function state() {
   const now = Date.now();
 
@@ -660,6 +715,17 @@ const server = http.createServer((req, res) => {
     }
 
     if (url === '/api/state') return sendJson(res, 200, state());
+
+    // Live activity for ONE session: what is this agent actually doing right
+    // now? The session list answers "is it alive"; this answers "and doing
+    // what", which is the question you actually have when a run looks stuck.
+    if (url.startsWith('/api/session/')) {
+      const id = decodeURIComponent(url.slice('/api/session/'.length));
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(id)) {
+        return sendJson(res, 400, { error: 'bad session id' });
+      }
+      return sendJson(res, 200, sessionActivity(id));
+    }
 
     if (url === '/api/controls') {
       return sendJson(res, 200, {

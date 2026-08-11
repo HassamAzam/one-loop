@@ -225,6 +225,45 @@ export function sessionStart(o: {
  * they are now filled from the SDK result message, and are the same numbers
  * quota.ts weighs and gates on.
  */
+/**
+ * Close out sessions that no supervisor is running any more.
+ *
+ * A session row is opened when a query() starts and closed when it ends — so a
+ * supervisor that is killed (Ctrl-C, a restart, a crash) leaves every in-flight
+ * session open forever. Those rows are indistinguishable from live work in the
+ * dashboard: after a day of restarts the monitor claimed 11 running sessions
+ * when the true answer was zero, and every one of them showed "no context
+ * sample" because the process behind it had been dead for hours.
+ *
+ * Called at supervisor startup. Anything still open that began BEFORE this
+ * process did cannot belong to it, so it is marked 'orphaned' rather than
+ * deleted — the token and turn figures already recorded stay in the ledger,
+ * and the event row leaves a trace of how much was orphaned.
+ *
+ * Returns the number of rows closed.
+ */
+export function reapOrphanSessions(): number {
+  const orphans = db.prepare(
+    `SELECT session_id, loop, ticket FROM sessions WHERE ended_at IS NULL`,
+  ).all() as { session_id: string; loop: string; ticket: number | null }[];
+  if (!orphans.length) return 0;
+
+  db.prepare(
+    `UPDATE sessions SET ended_at = datetime('now'), subtype = 'orphaned'
+     WHERE ended_at IS NULL`,
+  ).run();
+
+  logEvent({
+    loop: 'supervisor', event: 'sessions_reaped',
+    detail: JSON.stringify({
+      count: orphans.length,
+      loops: [...new Set(orphans.map((o) => o.loop))],
+      note: 'left open by a previous supervisor; no process behind them',
+    }),
+  });
+  return orphans.length;
+}
+
 export function sessionEnd(o: {
   session_id: string; subtype: string; turns: number; cost_usd: number;
   input_tokens?: number; output_tokens?: number;

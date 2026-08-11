@@ -28,7 +28,7 @@ import 'dotenv/config';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './config.js';
-import { db, logEvent, heartbeat } from './lib/db.js';
+import { db, logEvent, heartbeat, reapOrphanSessions } from './lib/db.js';
 import { reportAuth } from './lib/auth.js';
 import { quotaConfig, quotaPause, shouldPause, windowUsage } from './lib/quota.js';
 import { isReachable, networkGate } from './lib/reachability.js';
@@ -414,6 +414,12 @@ setInterval(() => rotateIterationLogs(), 24 * 3600_000);
 // Slack intake on its own 10s beat (one indexed SELECT when idle) so a command
 // from a phone lands in seconds instead of waiting out the 1-minute scheduler.
 setInterval(drainSlackTriggers, 10_000);
+// Close sessions abandoned by a previous supervisor BEFORE the first tick, so
+// the dashboard never shows a dead process as running work.
+{
+  const reaped = reapOrphanSessions();
+  if (reaped) console.log(`[supervisor] reaped ${reaped} orphaned session row(s) from a previous run`);
+}
 void tick().catch((e) => console.error('[supervisor] tick:', e));
 rotateIterationLogs();
 logEvent({ loop: 'supervisor', event: 'supervisor_start', detail: String(process.pid) });

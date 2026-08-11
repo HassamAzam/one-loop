@@ -673,6 +673,17 @@ function ctxMini(s) {
     + s.context_pct + '%</span>';
 }
 
+
+/** Expandable "what is it doing" panel attached to a session card. */
+function actPanel(s) {
+  const id = s.session_id;
+  const open = openSessions.has(id);
+  return '<div class="actwrap">'
+    + '<button class="actbtn" onclick="toggleSession(\'' + esc(id) + '\')">'
+    + (open ? '▾ hide activity' : '▸ what is it doing?') + '</button>'
+    + '<div class="actbox" id="act-' + esc(id) + '"' + (open ? '' : ' hidden') + '></div></div>';
+}
+
 function ctxCard(s) {
   const est = s.context_exact ? '' : '<span class="est" title="no published figure for this '
     + 'model id — the dashboard is assuming the smaller window, so this bar over-reads rather '
@@ -688,7 +699,7 @@ function ctxCard(s) {
       + '<div class="meta"><span>started <b>' + elapsed(s.started_at) + '</b> ago</span>'
       + '<span>turns <b>' + s.turns + '</b></span>'
       + '<span style="grid-column:1/-1" class="muted">the first request has not been '
-      + 'written to this session\'s log yet</span></div></div>';
+      + 'written to this session\'s log yet</span></div>' + actPanel(s) + '</div>';
   }
   const left = Math.max(0, s.context_max - s.context_tokens);
   const delta = s.context_delta === null ? '—'
@@ -715,7 +726,7 @@ function ctxCard(s) {
     + (runway !== null && runway < 40
         ? ' · <span class="' + (runway <= 3 ? 'red' : 'amber') + '">room for ~' + runway
           + ' more request' + (runway === 1 ? '' : 's') + ' at this rate</span>' : '')
-    + '</span></div></div>';
+    + '</span></div>' + actPanel(s) + '</div>';
 }
 
 // -------------------------------------------------------- quota widgets
@@ -915,6 +926,7 @@ function render(s) {
 
   renderOverview(s, c, deg);
   renderAgents(s, c);
+  refreshOpenSessions();
   renderBoard(s);
   renderQuota(s);
   renderEvents(s);
@@ -973,6 +985,49 @@ function renderOverview(s, c, deg) {
     td('<span class="muted">since ' + esc(g.requested_at) + '</span>'),
   ])).join('') || trow([td('<span class="green">none</span>')]));
 }
+
+/**
+ * Per-session live activity. Clicking a card asks /api/session/<id> for that
+ * session's recent tool calls, so "what is this agent doing right now" is one
+ * click away instead of a SQLite query. Open panels refresh with the page.
+ */
+const openSessions = new Set();
+
+function toggleSession(id) {
+  if (openSessions.has(id)) openSessions.delete(id); else openSessions.add(id);
+  refreshOpenSessions();
+}
+
+async function refreshOpenSessions() {
+  for (const id of openSessions) {
+    const box = $('act-' + id);
+    if (!box) continue;
+    try {
+      const r = await fetch('/api/session/' + encodeURIComponent(id));
+      const d = await r.json();
+      if (!d.found) { box.innerHTML = '<div class="muted">no record for this session</div>'; continue; }
+      const rowsHtml = (d.steps || []).map((st) => {
+        const cls = st.event === 'guard_deny' ? 'red'
+          : st.event === 'label_swap' ? 'green'
+          : st.event === 'pre_tool' ? 'blue' : 'muted';
+        return '<tr><td class="muted" style="white-space:nowrap">' + esc(stepTime(st.ts)) + '</td>'
+          + '<td class="' + cls + '" style="white-space:nowrap">' + esc(st.tool || st.event) + '</td>'
+          + '<td class="mono">' + esc(st.summary || '') + '</td></tr>';
+      }).join('');
+      box.innerHTML = rowsHtml
+        ? '<table class="acttable"><tbody>' + rowsHtml + '</tbody></table>'
+        : '<div class="muted">no tool calls recorded yet</div>';
+    } catch {
+      box.innerHTML = '<div class="muted">could not load activity</div>';
+    }
+  }
+}
+
+/** HH:MM:SS from an ISO/SQLite timestamp — distinct from clock(), which takes epoch seconds. */
+const stepTime = (ts) => {
+  const d = new Date(parseTs(ts));
+  return isNaN(d.getTime()) ? '' : d.toTimeString().slice(0, 8);
+};
 
 function renderAgents(s, c) {
   setHTML('ctx-cards', s.sessions.map(ctxCard).join('')
