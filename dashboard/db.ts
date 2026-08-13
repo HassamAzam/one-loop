@@ -86,6 +86,35 @@ CREATE TABLE IF NOT EXISTS sessions (            -- one row per Agent SDK sessio
 CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_loop    ON sessions(loop, started_at);
 
+-- Durable loop identity. MIRRORED VERBATIM from LOOP_IDENTITY_DDL in
+-- src/lib/loopid.ts (which is what actually populates them) so the dashboard
+-- can open the DB first on a clean machine and still find the tables. Change
+-- one, change the other — scripts/verify-schema.mjs compares them.
+--   loop_iterations  LOOP_ID -> monotonic spawn counter, survives restarts
+--   session_identity session_id -> loop id/iteration/run id/cwd, i.e. the join
+--                    from an OTLP span's resource attributes to a session row
+--                    and from there to its archived transcript
+CREATE TABLE IF NOT EXISTS loop_iterations (
+  loop_id    TEXT PRIMARY KEY,
+  n          INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_identity (
+  session_id   TEXT PRIMARY KEY,
+  loop_id      TEXT NOT NULL,
+  iteration    INTEGER NOT NULL,
+  loop_name    TEXT NOT NULL,
+  loop_kind    TEXT NOT NULL,
+  session_kind TEXT,
+  run_id       TEXT,
+  ticket       INTEGER,
+  cwd          TEXT,
+  model        TEXT,
+  started_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_session_identity_loop ON session_identity(loop_id, iteration);
+CREATE INDEX IF NOT EXISTS idx_session_identity_run  ON session_identity(run_id);
+
 CREATE TABLE IF NOT EXISTS quota_usage (         -- subscription quota ledger (src/lib/quota.ts)
   id                    INTEGER PRIMARY KEY AUTOINCREMENT,
   ts                    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),

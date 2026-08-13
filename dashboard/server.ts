@@ -20,6 +20,13 @@
 //   GET  /api/controls     control-plane state + the CSRF token
 //   GET  /api/session/<id>/transcript   what the agent actually did (?limit=)
 //   GET  /api/friction     where skills/prompts are failing (?days=) — ON DEMAND
+//   GET  /api/loops        every LOOP_ID seen by the trace receiver + liveness
+//   GET  /api/traces       recent traces, newest first (?loop_id=&limit=)
+//   GET  /api/trace/<id>   one trace as a NESTED span tree + transcript links
+//   GET  /api/otlp/stats   receiver counters (is telemetry actually arriving?)
+//   POST /otlp/v1/traces   OTLP/JSON ingest from the Claude Code CLI exporter
+//   POST /otlp/v1/metrics  accepted and dropped (keeps the exporter quiet)
+//   POST /otlp/v1/logs     accepted and dropped
 //   POST /api/control/<action>   pause|resume|drain|undrain|dry_run_on|
 //                                dry_run_off|clear_context|reset_all
 //
@@ -34,6 +41,9 @@ import crypto from 'node:crypto';
 import { rows, row, ROOT, DB_PATH, loadEnv, readJson, parseTs } from './db';
 import { startBlockerLoop, networkState } from './blockers';
 import { readTranscript, frictionReport } from './forensics';
+import {
+  handleOtlp, isLoopbackPeer, loopsSummary, otlpStats, recentTraces, traceTree,
+} from './otlp';
 import {
   ControlError, contextWindow as modelWindow, controlState, controlToken,
   controlsAvailability, dispatchControl, liveContexts, modelWindowTable,
@@ -786,12 +796,34 @@ const server = http.createServer((req, res) => {
   };
 
   try {
+    const [url, qs] = (req.url || '/').split('?');
+    const q = new URLSearchParams(qs || '');
+
+    // ---- OTLP ingest (POST, loopback only) ----
+    //
+    // Deliberately ABOVE the Basic-auth gate. The emitter is the Claude Code
+    // child process launched by src/run-iteration.ts; its OTel exporter is
+    // configured entirely through env vars and has no way to carry HTTP
+    // credentials. Loopback peers only, so binding the dashboard to a LAN or
+    // Tailscale interface never turns this into an open write surface — and
+    // spans are write-only here, they cannot read anything back out.
+    if (url === '/otlp' || url.startsWith('/otlp/')) {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST', 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'OTLP endpoints are POST only' }));
+      }
+      if (!isLoopbackPeer(req)) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'OTLP ingest accepts loopback peers only' }));
+      }
+      handleOtlp(req, res, url).catch(fail);
+      return;
+    }
+
     if (!authorized(req)) {
       res.writeHead(401, { 'www-authenticate': 'Basic realm="one-loop monitor"' });
       return res.end('auth required');
     }
-    const [url, qs] = (req.url || '/').split('?');
-    const q = new URLSearchParams(qs || '');
 
     // ---- control plane (POST only) ----
     if (url.startsWith('/api/control/')) {
@@ -847,6 +879,36 @@ const server = http.createServer((req, res) => {
       }
       return sendJson(res, 200, sessionActivity(id));
     }
+
+    // ---- trace telemetry (dashboard/otlp.ts) ----
+
+    // "All my loops at once": one row per LOOP_ID with its latest iteration,
+    // span/trace/error counts and a live|idle|dead status from recency. This is
+    // the entry point of the drill-down — loop -> trace -> span -> transcript.
+    if (url === '/api/loops') return sendJson(res, 200, loopsSummary());
+
+    // Recent traces, newest first, optionally narrowed to one LOOP_ID.
+    if (url === '/api/traces') {
+      return sendJson(res, 200, recentTraces({
+        loop_id: q.get('loop_id'),
+        limit: Number(q.get('limit')) || undefined,
+      }));
+    }
+
+    // One trace, ALREADY NESTED into children[] server-side: orchestrator span
+    // at the root, worker and subagent spans beneath, each node carrying the
+    // resolved transcript path when its session has one.
+    if (url.startsWith('/api/trace/')) {
+      const id = decodeURIComponent(url.slice('/api/trace/'.length));
+      if (!/^[0-9a-fA-F]{1,64}$/.test(id)) {
+        return sendJson(res, 400, { error: 'bad trace id' });
+      }
+      return sendJson(res, 200, traceTree(id));
+    }
+
+    // Is telemetry actually arriving? Counters for the receiver itself —
+    // the first thing to check when /api/loops is empty.
+    if (url === '/api/otlp/stats') return sendJson(res, 200, otlpStats());
 
     if (url === '/api/controls') {
       return sendJson(res, 200, {

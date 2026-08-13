@@ -1,0 +1,37 @@
+{
+  "_comment": "Native Claude Code OpenTelemetry, read by src/config.ts otelConfig(). The Agent SDK spawns the Claude Code CLI, which emits OTLP itself — One Loop only has to put the right variables in the session environment (src/config.ts buildBaseEnv REPLACES the subprocess env, so nothing arrives unless it is listed there). Because this is standard OTLP, repointing the fleet at Laminar, Jaeger, Grafana Alloy or anything else that speaks OTLP is an 'endpoint' edit here — no code change. Traces POST to <endpoint>/v1/traces, metrics to /v1/metrics, logs to /v1/logs.",
+
+  "_comment_enabled": "Master switch. false removes every OTEL_*/CLAUDE_CODE_*TELEMETRY* variable from the session env — sessions then run exactly as they did before this feature existed. Env override: ONELOOP_OTEL=0|1.",
+  "enabled": true,
+
+  "_comment_endpoint": "Base OTLP endpoint. Default is the One Loop dashboard's own port (DASH_PORT, 5050) — the dashboard IS the span store, so there is no second service to run. MUST stay on loopback: src/config.ts refuses a non-loopback host (telemetry spans can carry model-written text and tool arguments, and nothing leaves this machine) unless ONELOOP_OTEL_ALLOW_REMOTE=1 is set deliberately. Env override: ONELOOP_OTEL_ENDPOINT.",
+  "endpoint": "http://127.0.0.1:5050/otlp",
+
+  "_comment_protocol": "http/json | http/protobuf | grpc. http/json because the dashboard receiver parses JSON with no protobuf dependency.",
+  "protocol": "http/json",
+
+  "serviceName": "one-loop",
+
+  "_comment_exporters": "Per-signal exporter. 'otlp' to export, 'none' to switch a signal off. Traces are the one that matters for the loop/worker tree; metrics and logs are cheap and land on the same endpoint.",
+  "exporters": {
+    "traces": "otlp",
+    "metrics": "otlp",
+    "logs": "otlp"
+  },
+
+  "_comment_toolDetails": "OTEL_LOG_TOOL_DETAILS=1 — puts tool names, subagent names and subagent_type on the spans. This is what makes the orchestrator -> subagent tree legible, so it is on. It logs tool METADATA, not prompt text.",
+  "logToolDetails": true,
+
+  "_comment_privacy": "PRIVACY — both of these are OFF on purpose and should stay off. OTEL_LOG_USER_PROMPTS puts the full prompt text (which for this fleet means ticket bodies, MR diffs and customer data pulled from GitLab) into span/log payloads; OTEL_LOG_ASSISTANT_RESPONSES does the same for everything the model writes back. Turning either on means the span store becomes a second, unredacted copy of every conversation, sitting in a SQLite file with no access control, and it will be rendered in a browser. The transcripts under state/transcripts/ are already the system of record for conversation content and the dashboard links to them — spans do not need to duplicate it. Flip one of these only for a short, deliberate debugging session, then flip it back.",
+  "logUserPrompts": false,
+  "logAssistantResponses": false,
+
+  "_comment_flush": "Export cadence. One Loop sessions are SHORT (a Haiku scan can be under 30s) and each one is a separate CLI process, so the OTel default 60s metric/log interval would let a whole session exit before its first export. These are lowered so a finished session is visible almost immediately. metricExportIntervalMs -> OTEL_METRIC_EXPORT_INTERVAL and logsExportIntervalMs -> OTEL_LOGS_EXPORT_INTERVAL are documented Claude Code variables; spanScheduleDelayMs -> OTEL_BSP_SCHEDULE_DELAY and exporterTimeoutMs -> OTEL_EXPORTER_OTLP_TIMEOUT are standard OpenTelemetry SDK knobs (UNVERIFIED against this Claude Code build — harmless if it ignores them). Set any of them to 0 to omit the variable and take the SDK default.",
+  "metricExportIntervalMs": 10000,
+  "logsExportIntervalMs": 10000,
+  "spanScheduleDelayMs": 2000,
+  "exporterTimeoutMs": 5000,
+
+  "_comment_resourceAttributes": "Extra static key=value pairs merged into OTEL_RESOURCE_ATTRIBUTES on every span's Resource, on top of the per-spawn loop identity (loop.id, loop.iteration, loop.name, loop.kind, oneloop.run_id, oneloop.ticket, oneloop.cwd, oneloop.session_kind) that src/lib/loopid.ts adds. Values are percent-encoded before they are joined, so a comma or an equals sign in one of them cannot break the variable. Use this for deployment-level facts, e.g. {\"deployment.environment\": \"hassam-mac\"}.",
+  "resourceAttributes": {}
+}

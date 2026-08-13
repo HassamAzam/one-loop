@@ -22,6 +22,7 @@ import {
 import {
   db, logEvent, openGate, cacheTicket, sessionStart, sessionEnd,
 } from './lib/db.js';
+import { newIdentity, otelSpawnEnv, recordIdentity } from './lib/loopid.js';
 import { recordUsage, reactToRateLimit, windowUsage, quotaPause } from './lib/quota.js';
 import { issueLabels, getIssue } from './lib/gitlab.js';
 import { isReachable, state as networkState } from './lib/reachability.js';
@@ -49,6 +50,12 @@ interface SessionOpts {
   ticketIid?: number;
   sizeLabel?: string;
   worktree?: string;
+  /**
+   * The caller's per-work-item run id. Optional so nothing else has to change:
+   * runScan has no work item, so runSession mints one. Purely identity — it is
+   * put on the spans and in SQLite and is never read back to make a decision.
+   */
+  runId?: string;
 }
 
 export interface SessionResult {
@@ -72,6 +79,16 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
   const stamp = new Date().toISOString().replace(/:/g, '-');
   const tee = join(logDir, `${stamp}-${o.ticketIid ?? 'scan'}.jsonl`);
 
+  // Loop identity, allocated BEFORE the spawn because LOOP_ITERATION has to be
+  // on the environment the session starts with. cwd is resolved here (once) so
+  // the value recorded on the span is provably the one query() was given —
+  // worktrees mean it varies per worker and must never be reconstructed later.
+  const cwd = o.cwd ?? ROOT;
+  const runId = o.runId ?? newRunId();
+  const identity = newIdentity({
+    loop: o.loop, sessionKind: o.kind, ticket: o.ticketIid ?? null, cwd, runId,
+  });
+
   let result = '';
   let cost = 0;
   let turns = 0;
@@ -87,7 +104,7 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
       options: {
         model: o.model,
         maxTurns: o.maxTurns,
-        cwd: o.cwd ?? ROOT,
+        cwd,
         // Dev/QA workers get the full Claude Code harness prompt + our loop
         // prompt; trigger scans get a plain (cheaper) system prompt.
         systemPrompt: o.coding
@@ -108,6 +125,16 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
           ONELOOP_TICKET_IID: o.ticketIid != null ? String(o.ticketIid) : '',
           ONELOOP_SIZE_LABEL: o.sizeLabel ?? '',
           ONELOOP_WORKTREE: o.worktree ?? '',
+          // Durable loop identity. LOOP_ID is derived, not random, so the same
+          // logical loop keeps the same id across supervisor restarts;
+          // LOOP_ITERATION comes from the SQLite counter, so it does too.
+          LOOP_ID: identity.loopId,
+          LOOP_ITERATION: String(identity.iteration),
+          ONELOOP_RUN_ID: identity.runId,
+          // OTEL_RESOURCE_ATTRIBUTES — lands on every span this session and its
+          // subagents emit. {} when telemetry is off. Placed AFTER ...BASE_ENV
+          // so the per-spawn value wins over any fleet-wide default.
+          ...otelSpawnEnv(identity),
           ...(o.port ? { PORT: String(o.port) } : {}),
         },
         abortController: ac,
@@ -119,6 +146,10 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
       if (m.type === 'system' && m.subtype === 'init' && m.session_id && !sessionId) {
         sessionId = m.session_id;
         sessionStart({ session_id: sessionId, loop: o.loop, kind: o.kind, ticket: o.ticketIid ?? null, model: o.model });
+        // The session_id only exists now, so this is the first moment the
+        // identity already on the spans can be joined to a session row.
+        // Best-effort inside: it must never disturb the run.
+        recordIdentity(sessionId, identity, o.model);
         // apiKeySource tells us which credential the spawned CLI actually
         // resolved. Recorded (not gated on) because the enum is not documented
         // to distinguish subscription OAuth from an API key — src/lib/auth.ts
@@ -352,6 +383,7 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
     sizeLabel: ctx.sizeLabel,
     worktree: ctx.worktree,
     port: ctx.port,
+    runId,                                   // same id the prompt's claim note carries
   });
 
   handleGateMarkers(loop.name, item.iid, result);
@@ -422,6 +454,9 @@ export async function runOrchestrator(loop: LoopSpec): Promise<void> {
     ).all(),
   };
 
+  // Hoisted (was inline in buildPrompt) so the run id in the prompt is the same
+  // one recorded on the spans. Identical value, one binding.
+  const runId = newRunId();
   const { result } = await runSession({
     loop: 'orchestrator',
     kind: 'monitor',
@@ -432,8 +467,9 @@ export async function runOrchestrator(loop: LoopSpec): Promise<void> {
     systemMd: loop.systemPrompt(),
     prompt: loop.buildPrompt({
       item: { iid: 0, kind: 'report', hint: JSON.stringify(digest, null, 2) },
-      runId: newRunId(),
+      runId,
     }),
+    runId,
   });
 
   if (!result.trim()) return;

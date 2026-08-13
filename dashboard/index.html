@@ -245,6 +245,44 @@
          mask-image:linear-gradient(#000 72%,transparent)}
   .more{font-size:11px;padding:0 6px;margin-top:4px;color:var(--blue);border-color:var(--line2)}
   mark{background:#4a3a00;color:#ffdf5d;border-radius:2px;padding:0 1px}
+
+  /* ---------- traces tab ----------
+     Every wide thing here (the loops table, each trace table, each span tree)
+     lives in its own scroller, so a 40-deep tree never scrolls the page. */
+  tbody tr.trsub > td{white-space:normal;padding:8px 6px 10px;background:#12171f;
+                      border-bottom:1px solid var(--line2)}
+  /* An expanded row must not widen the table it sits in: everything inside is
+     capped to the viewport and scrolls within its own box instead. */
+  .trbox{max-width:calc(100vw - 80px);min-width:0}
+  .trbtn{background:none;border:1px solid var(--line2);color:var(--fg);
+         padding:1px 8px;font-size:11.5px;white-space:nowrap}
+  .trbtn .car{color:var(--muted);margin-right:5px}
+  tr.trdead > td{background:#2b1512}
+  tr.trdead > td:first-child{box-shadow:inset 3px 0 0 var(--red)}
+  tr.trlive > td:first-child{box-shadow:inset 3px 0 0 var(--green)}
+  .trtree{overflow:auto;max-width:100%;max-height:62vh;border:1px solid var(--line2);
+          border-radius:5px;background:#0d1117;padding:6px 8px}
+  .trn{display:flex;gap:7px;align-items:baseline;white-space:nowrap;padding:1px 4px;
+       border-radius:3px;min-width:max-content}
+  .trn:hover{background:#161b22}
+  .trn .nm{color:var(--fg)}
+  .trn .trg{color:#3d4650;white-space:pre}
+  .trn .trd{color:var(--muted);font-size:11px}
+  .trn.err{background:#2b1512}
+  .trn.err .nm{color:#ffb4ad}
+  .trn.run{background:#33280a;box-shadow:inset 2px 0 0 var(--amber)}
+  .trn.run .nm{color:#e3b341;font-weight:700}
+  .trtool{display:inline-block;border:1px solid #1f3a5f;background:#11253d;color:#9ecbff;
+          border-radius:9px;padding:0 6px;font-size:10.5px}
+  .trrun{display:inline-block;border:1px solid var(--amber);background:#3d2e00;color:#e3b341;
+         border-radius:9px;padding:0 6px;font-size:10.5px;font-weight:700}
+  .trnow{border:1px solid var(--amber);background:#33280a;color:#e3b341;border-radius:5px;
+         padding:5px 9px;margin-bottom:8px;font-size:11.5px;white-space:normal}
+  .trdeadnote{border:1px solid var(--red);background:#3d1216;color:#ffb4ad;border-radius:5px;
+              padding:5px 9px;margin-bottom:9px;font-size:11.5px;white-space:normal}
+  .trsql{margin-top:9px}
+  .trsql summary{color:var(--muted);font-size:11px;margin-top:0}
+  .trsql pre{margin:6px 0 0}
 </style>
 
 <header>
@@ -264,6 +302,7 @@
     <button data-tab="quota" aria-selected="false">Quota<span class="badge" id="b-quota">—</span></button>
     <button data-tab="events" aria-selected="false">Events<span class="badge" id="b-block">0</span></button>
     <button data-tab="skills" aria-selected="false">Skills<span class="badge" id="b-skills">—</span></button>
+    <button data-tab="traces" aria-selected="false">Traces<span class="badge" id="b-traces">—</span></button>
   </nav>
 </header>
 
@@ -472,6 +511,23 @@
     </div>
     <div id="sk-body" class="grid"></div>
   </section>
+
+  <!-- ============================= TRACES ============================= -->
+  <!-- Loops → traces → span tree, from /api/loops, /api/traces and
+       /api/trace/<id>. Loaded on demand when this tab is opened and then on a
+       slow 10 s poll, but only while the tab is actually visible. -->
+  <section data-tab="traces" hidden>
+    <div class="skbar">
+      <b>Every loop, its recent traces, and the span tree underneath</b>
+      <input id="tr-filter" type="search" placeholder="filter loop_id" autocomplete="off"
+             spellcheck="false" style="width:190px" aria-label="filter by loop id">
+      <button id="tr-refresh">Refresh</button>
+      <label class="muted" style="font-size:11px">
+        <input type="checkbox" id="tr-auto" checked> auto-refresh every 10 s while this tab is open</label>
+      <span id="tr-meta" class="muted" style="font-size:11px"></span>
+    </div>
+    <div id="tr-body" class="grid"></div>
+  </section>
 </main>
 
 <div id="modal" class="modal" hidden>
@@ -563,7 +619,7 @@ function setHTML(id, html) {
 }
 
 // ---------------------------------------------------------------- tabs
-const TABS = ['overview', 'agents', 'board', 'quota', 'events', 'skills'];
+const TABS = ['overview', 'agents', 'board', 'quota', 'events', 'skills', 'traces'];
 function currentTab() {
   const h = (location.hash || '').replace('#', '');
   if (TABS.includes(h)) return h;
@@ -583,6 +639,12 @@ function setTab(name, push) {
   // Skills reads transcripts off disk, so it loads once on first view and then
   // only when you ask for it. It is deliberately outside the 5 s poll.
   if (name === 'skills' && FR.at === null && !FR.loading) loadFriction();
+  // Traces hits three endpoints, so it loads on first view and then only on
+  // its own 10 s poll — never on the 5 s /api/state tick.
+  if (name === 'traces') {
+    renderTraces();
+    if (TR.at === null && !TR.busy) trRefresh();
+  }
 }
 document.querySelectorAll('nav button').forEach((b) =>
   b.addEventListener('click', () => setTab(b.dataset.tab, true)));
@@ -2245,6 +2307,910 @@ document.addEventListener('click', (e) => {
     }
   }
 });
+
+// ==================================================================
+// TRACES TAB
+//
+// Three endpoints, none of which this monitor process is guaranteed to have:
+//   GET /api/loops                 every loop, one row each
+//   GET /api/traces?loop_id=…      that loop's recent traces, newest first
+//   GET /api/trace/<id>            the span tree for one trace
+// Field names are picked defensively (fpick/farr/fnum) because the shapes are
+// owned by the server side of this feature: a key that is missing renders a
+// dash, never an exception, and a 404 explains itself instead of blanking the
+// tab. Every string below is model-written span text and is escaped.
+// ==================================================================
+const TR = {
+  loops: null,       // array | null (null = never loaded, or the load failed)
+  error: null,
+  loading: false,
+  at: null,
+  busy: false,
+  filter: '',
+  totals: null,      // { loops, live, spans, traces, errors } when reported
+  thresholds: null,  // { live, idle } ms — what the server means by live/idle
+  retention: null,   // retention_days
+  sql: {},           // section key -> the SQL the server handed back, if any
+  db: null,          // the DB path, when the server reports one
+  openLoop: {},      // loop id  -> true
+  traces: {},        // loop id  -> { loading, error, rows, at }
+  openTrace: {},     // trace id -> true
+  traceLoop: {},     // trace id -> loop id, so a collapse stops its polling
+  spans: {}          // trace id -> { loading, error, roots, scan, at, keys, meta }
+};
+const TR_MAX_DEPTH = 40;     // deeper than this and we stop drawing
+const TR_MAX_NODES = 1500;   // per tree
+const TR_LIMIT = 50;         // traces asked for per loop (the server caps at 500)
+// Real key first in every list, synonyms behind it: the shapes below are owned
+// by dashboard/otlp.ts, and this tab must not break the day one of them moves.
+const TR_START_KEYS = ['start_iso', 'started_at', 'start_ns', 'start_time', 'start_at',
+  'start', 'begin', 'ts', 'timestamp', 'start_time_unix_nano', 'startTimeUnixNano'];
+const TR_END_KEYS = ['end_iso', 'ended_at', 'end_ns', 'end_time', 'end_at', 'end',
+  'finished_at', 'end_ts', 'end_time_unix_nano', 'endTimeUnixNano'];
+
+// The queries the endpoints actually run, copied from dashboard/otlp.ts so the
+// DB is one paste away. A `sql` field in the payload always wins over these.
+const TR_DB = 'state/oneloop.db';
+const trQuote = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+const TR_SQL_LOOPS = '-- every LOOP_ID at once, newest activity first\n'
+  + 'SELECT loop_id,\n'
+  + '       MAX(loop_iteration)      AS latest_iteration,\n'
+  + '       COUNT(DISTINCT trace_id) AS traces,\n'
+  + '       COUNT(*)                 AS spans,\n'
+  + "       SUM(status = 'ERROR')    AS errors,\n"
+  + '       MAX(received_at)         AS last_activity\n'
+  + '  FROM spans\n'
+  + ' GROUP BY loop_id\n'
+  + ' ORDER BY last_activity DESC;';
+const trSqlForTraces = (loopId) => '-- recent traces for one loop, newest first\n'
+  + 'SELECT t.trace_id, t.loop_iteration, t.session_id, t.ticket, t.started_at, t.ended_at,\n'
+  + '       t.span_count, t.error_count, r.name AS root_name, r.duration_ms AS root_duration_ms\n'
+  + '  FROM traces t\n'
+  + '  LEFT JOIN spans r ON r.span_id = t.root_span_id\n'
+  + ' WHERE ' + (loopId === '(unattributed)'
+    ? 't.loop_id IS NULL' : 't.loop_id = ' + trQuote(loopId)) + '\n'
+  + ' ORDER BY t.started_at DESC\n'
+  + ' LIMIT ' + TR_LIMIT + ';';
+const trSqlForTrace = (traceId) => "-- one trace's raw span rows, parent before child\n"
+  + 'SELECT span_id, parent_span_id, name, ROUND(duration_ms) ms, status, session_id\n'
+  + '  FROM spans WHERE trace_id = ' + trQuote(traceId) + ' ORDER BY start_ns;\n'
+  + '\n-- and from a span back to a real transcript (the path is RECORDED by the\n'
+  + '-- session_end/archive hooks, never derived from cwd)\n'
+  + "SELECT s.name, s.session_id,\n"
+  + "       json_extract(e.detail, '$.transcript')       AS archived,\n"
+  + "       json_extract(e2.detail, '$.transcript_path') AS live\n"
+  + '  FROM spans s\n'
+  + "  LEFT JOIN events e  ON e.session_id  = s.session_id AND e.event  = 'transcript_archived'\n"
+  + "  LEFT JOIN events e2 ON e2.session_id = s.session_id AND e2.event = 'session_end'\n"
+  + ' WHERE s.trace_id = ' + trQuote(traceId) + '\n'
+  + ' GROUP BY s.span_id;';
+
+// ---- reading whatever the server actually sent ---------------------------
+
+/** Epoch ms from an ISO string, a SQLite naive stamp, or a numeric epoch in
+ *  s / ms / µs / ns (OTel spans carry nanoseconds). NaN when unreadable. */
+function trTime(v) {
+  if (v === null || v === undefined || v === '') return NaN;
+  if (typeof v === 'number' || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()))) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return NaN;
+    if (n > 1e17) return n / 1e6;   // nanoseconds
+    if (n > 1e14) return n / 1e3;   // microseconds
+    if (n > 1e11) return n;         // milliseconds
+    return n * 1000;                // seconds
+  }
+  return parseTs(v);
+}
+function trAgo(v) {
+  if (v === null || v === undefined || v === '') return '<span class="muted">—</span>';
+  const t = trTime(v);
+  if (isNaN(t)) return '<span class="muted">' + esc(fline(v, 40)) + '</span>';
+  const d = (Date.now() - t) / 1000;
+  return '<span class="muted" title="' + esc(new Date(t).toLocaleString()) + '">'
+    + esc(d < 1 ? 'just now' : dur(d) + ' ago') + '</span>';
+}
+/** OTel attributes arrive as a map, or as a KeyValue array, or flattened onto
+ *  the span itself. Look in all of them, and take the first non-object hit. */
+function trAttr(o, keys) {
+  if (!o || typeof o !== 'object') return null;
+  const bags = [o, o.attributes, o.attrs, o.attr, o.tags, o.meta, o.metadata];
+  for (const bag of bags) {
+    if (!bag || typeof bag !== 'object') continue;
+    if (Array.isArray(bag)) {
+      for (const kv of bag) {
+        if (!kv || typeof kv !== 'object') continue;
+        if (keys.indexOf(String(kv.key)) < 0) continue;
+        const raw = kv.value;
+        if (raw === null || raw === undefined) continue;
+        if (typeof raw !== 'object') return String(raw);
+        const inner = fpick(raw, ['stringValue', 'string_value', 'intValue', 'int_value',
+          'doubleValue', 'boolValue', 'value'], null);
+        if (inner !== null && typeof inner !== 'object') return String(inner);
+      }
+      continue;
+    }
+    for (const k of keys) {
+      const v = bag[k];
+      if (v !== undefined && v !== null && v !== '' && typeof v !== 'object') return String(v);
+    }
+  }
+  return null;
+}
+function trSql(j) {
+  const s = fpick(j, ['sql', 'query', 'sql_query', 'equivalent_sql', 'debug_sql', 'explain_sql'], null);
+  return typeof s === 'string' && s.trim() ? s : null;
+}
+/** The SQL behind a view. The server's own text wins; the fallback is the
+ *  query dashboard/otlp.ts documents for that route, and says which it is. */
+function trSqlNote(key, label, fallback) {
+  const served = TR.sql[key];
+  const sql = served || fallback;
+  if (!sql) return '';
+  return '<details class="trsql"><summary>the SQL behind ' + esc(label)
+    + ' — paste it into <code>sqlite3 ' + esc(TR.db || TR_DB) + '</code></summary>'
+    + '<pre class="rawdump">' + esc(sql) + '</pre>'
+    + '<div class="muted" style="font-size:11px;margin-top:5px">'
+    + (served
+      ? 'returned by the endpoint itself'
+      : 'from the query dashboard/otlp.ts runs for this route — the endpoint does not '
+        + 'return its SQL, so this is the documented equivalent')
+    + (TR.retention !== null ? ' · rows older than ' + esc(String(TR.retention))
+        + ' days are pruned' : '')
+    + '</div></details>';
+}
+
+const TR_LIVE_WORDS = ['live', 'running', 'active', 'busy', 'executing', 'inprogress', 'started', 'up'];
+const TR_IDLE_WORDS = ['idle', 'waiting', 'sleeping', 'ready', 'ok', 'done', 'finished',
+  'complete', 'completed', 'ended', 'paused', 'drained'];
+const TR_DEAD_WORDS = ['dead', 'crashed', 'stopped', 'failed', 'fail', 'error', 'stalled',
+  'gone', 'missing', 'down', 'aborted', 'killed'];
+/** {key, label, src}. src='server' when the endpoint said so, 'age' when this
+ *  page inferred it from the last activity — the two are never conflated. */
+function trLoopStatus(l) {
+  const raw = fpick(l, ['status', 'state', 'health', 'phase', 'liveness'], null);
+  if (raw !== null && typeof raw !== 'object') {
+    const w = String(raw).toLowerCase().replace(/[^a-z]/g, '');
+    const label = String(raw);
+    if (TR_DEAD_WORDS.indexOf(w) >= 0) return { key: 'dead', label: label, src: 'server' };
+    if (TR_LIVE_WORDS.indexOf(w) >= 0) return { key: 'live', label: label, src: 'server' };
+    if (TR_IDLE_WORDS.indexOf(w) >= 0) return { key: 'idle', label: label, src: 'server' };
+    return { key: 'other', label: label, src: 'server' };
+  }
+  const flag = fpick(l, ['live', 'is_live', 'running', 'is_running', 'alive'], null);
+  if (flag === true) return { key: 'live', label: 'live', src: 'server' };
+  const t = trTime(trLoopSeen(l));
+  if (isNaN(t)) return { key: 'other', label: 'unknown', src: 'age' };
+  const age = (Date.now() - t) / 1000;
+  if (age < 120) return { key: 'live', label: 'live', src: 'age' };
+  if (age < 900) return { key: 'idle', label: 'idle', src: 'age' };
+  return { key: 'stale', label: 'stale', src: 'age' };
+}
+const TR_DOT = { live: 'green', idle: 'amber', dead: 'red', stale: 'red', other: '' };
+const TR_ORDER = { live: 0, dead: 1, stale: 2, other: 3, idle: 4 };
+
+const trLoopId = (l) => String(fpick(l, ['loop_id', 'loopId', 'id', 'loop', 'name', 'key'], ''));
+const trLoopSeen = (l) => fpick(l, ['last_activity', 'last_activity_at', 'last_seen',
+  'last_seen_at', 'last_span_at', 'last_event_at', 'last_trace_at', 'updated_at',
+  'ended_at', 'last_ts', 'ts'], null);
+
+// ---- span-level readers --------------------------------------------------
+
+function trChildren(n) {
+  if (n && Array.isArray(n.__kids)) return n.__kids;
+  const c = farr(n, ['children', 'child_spans', 'childSpans', 'kids', 'nodes', 'subspans']);
+  return Array.isArray(c) ? c.filter((x) => x && typeof x === 'object') : [];
+}
+const trSpanId = (n) => {
+  const v = fpick(n, ['span_id', 'spanId', 'id', 'span'], null);
+  return v === null || typeof v === 'object' ? null : String(v);
+};
+const trParentId = (n) => {
+  const v = fpick(n, ['parent_span_id', 'parentSpanId', 'parent_id', 'parentId', 'parent'], null);
+  return v === null || typeof v === 'object' ? null : String(v);
+};
+function trName(n) {
+  const v = fpick(n, ['name', 'span_name', 'spanName', 'operation', 'operation_name',
+    'op', 'kind', 'type'], null);
+  return v === null || typeof v === 'object' ? '(unnamed span)' : String(v);
+}
+function trTool(n) {
+  const d = fpick(n, ['tool', 'tool_name', 'toolName'], null);
+  if (d !== null && typeof d !== 'object') return String(d);
+  return trAttr(n, ['tool_name', 'tool.name', 'claude_code.tool.name', 'tool',
+    'gen_ai.tool.name', 'code.function']);
+}
+function trSpanSession(n) {
+  return fsession(n) || trAttr(n, ['session_id', 'session.id', 'claude_code.session.id',
+    'claude_code.session_id', 'sessionId']);
+}
+/** Explicit duration fields only. Returns seconds, or null. */
+function trDurExplicit(n) {
+  const s = fsec(n, ['duration_s', 'dur_s', 'elapsed_s', 'duration_sec', 'duration_seconds'],
+    ['duration_ms', 'root_duration_ms', 'wall_ms', 'dur_ms', 'elapsed_ms', 'latency_ms']);
+  if (s !== null) return s;
+  const ns = fnum(fpick(n, ['duration_ns', 'duration_nanos'], null));
+  return ns === null ? null : ns / 1e9;
+}
+/** 'running' | 'error' | 'done' | 'unknown'. A row whose end time is present
+ *  but null STARTED and never finished — that is what running means here. A
+ *  row with neither a start nor an end is unknown, never "running": guessing
+ *  would invent activity that no span ever reported. */
+function trState(n) {
+  const flag = fpick(n, ['running', 'is_running', 'in_flight'], null);
+  const st = String(fpick(n, ['status', 'root_status', 'state'], '') || '')
+    .toLowerCase().replace(/[^a-z]/g, '');
+  const err = trError(n);
+  if (flag === true) return err ? 'error' : 'running';
+  // 'unset' is OTel for "no error recorded" — it must never read as running.
+  if (['running', 'inprogress', 'active', 'executing', 'started'].indexOf(st) >= 0) {
+    return 'running';
+  }
+  if (err) return 'error';
+  if (flag === false) return 'done';
+  if (fpick(n, TR_END_KEYS, null) !== null) return 'done';
+  if (trDurExplicit(n) !== null) return 'done';
+  return isNaN(trTime(fpick(n, TR_START_KEYS, null))) ? 'unknown' : 'running';
+}
+const trRunning = (n) => trState(n) === 'running';
+function trError(n) {
+  const e = fpick(n, ['error', 'is_error', 'failed', 'has_error'], null);
+  if (e === true) return true;
+  if (typeof e === 'string' && e.trim()) return true;
+  const st = String(fpick(n, ['status', 'root_status', 'state', 'status_code'], '') || '')
+    .toLowerCase();
+  return /error|fail|denied|exception|abort|timeout/.test(st);
+}
+function trErrText(n) {
+  const e = fpick(n, ['error', 'error_message', 'message', 'status_message', 'exception'], null);
+  return (e && typeof e !== 'object') ? fline(e, 140) : 'error';
+}
+function trDurLabel(n) {
+  const a = trTime(fpick(n, TR_START_KEYS, null));
+  const state = trState(n);
+  if (state === 'running') return isNaN(a) ? 'running' : dur((Date.now() - a) / 1000) + ' so far';
+  if (state === 'unknown') return '—';
+  const explicit = trDurExplicit(n);
+  if (explicit !== null) return dur(explicit);
+  const b = trTime(fpick(n, TR_END_KEYS, null));
+  if (!isNaN(a) && !isNaN(b) && b >= a) return dur((b - a) / 1000);
+  return '—';
+}
+
+/** A flat span list is turned into a tree; a list that already carries children
+ *  arrays is used as the server built it. Returns root nodes, or null. */
+function trBuildRoots(list) {
+  const nodes = (list || []).filter((n) => n && typeof n === 'object');
+  if (!nodes.length) return [];
+  const byId = new Map();
+  nodes.forEach((n) => {
+    const i = trSpanId(n);
+    if (i && !byId.has(i)) byId.set(i, n);
+  });
+  const roots = nodes.filter((n) => {
+    const p = trParentId(n);
+    return !p || !byId.has(p) || byId.get(p) === n;
+  });
+  const served = nodes.some((n) => trChildren(n).length > 0);
+  if (served) return roots.length ? roots : nodes;
+  // Flat list: assemble children onto a private key so trChildren finds them.
+  const kids = new Map();
+  nodes.forEach((n) => {
+    const p = trParentId(n);
+    if (!p || !byId.has(p) || byId.get(p) === n) return;
+    if (!kids.has(p)) kids.set(p, []);
+    kids.get(p).push(n);
+  });
+  if (!kids.size) return roots.length ? roots : nodes;
+  const startOf = (n) => {
+    const t = trTime(fpick(n, TR_START_KEYS, null));
+    return isNaN(t) ? 0 : t;
+  };
+  kids.forEach((arr, id) => {
+    arr.sort((x, y) => startOf(x) - startOf(y));
+    const parent = byId.get(id);
+    if (parent) parent.__kids = arr;
+  });
+  return roots.length ? roots : nodes;
+}
+/** The trace-detail payload, in whichever shape it arrived. */
+function trRoots(j) {
+  if (Array.isArray(j)) return trBuildRoots(j);
+  if (!j || typeof j !== 'object') return null;
+  const one = fpick(j, ['root', 'root_span', 'rootSpan'], null);
+  if (one && typeof one === 'object' && !Array.isArray(one)) return trBuildRoots([one]);
+  const arr = farr(j, ['roots', 'tree', 'spans', 'nodes', 'children', 'trace', 'records']);
+  return arr === null ? null : trBuildRoots(arr);
+}
+/** One walk of the tree: node count, error count, and every running node. */
+function trScan(roots) {
+  const out = { nodes: 0, errors: 0, running: [], truncated: false };
+  const seen = new Set();
+  const walk = (n, d) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    if (out.nodes >= TR_MAX_NODES * 4) { out.truncated = true; return; }
+    seen.add(n);
+    out.nodes++;
+    if (trError(n)) out.errors++;
+    if (trRunning(n)) out.running.push(n);
+    if (d < TR_MAX_DEPTH) trChildren(n).forEach((c) => walk(c, d + 1));
+    else out.truncated = true;
+  };
+  (roots || []).forEach((r) => walk(r, 0));
+  return out;
+}
+/** The deepest running node that is actually holding a tool — the answer to
+ *  "which node is executing right now". */
+function trNowNode(scan) {
+  if (!scan || !scan.running.length) return null;
+  for (let i = scan.running.length - 1; i >= 0; i--) {
+    if (trTool(scan.running[i])) return scan.running[i];
+  }
+  return scan.running[scan.running.length - 1];
+}
+
+// ---- fetching ------------------------------------------------------------
+
+async function trFetch(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  const text = await r.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch (_) { j = null; }
+  if (!r.ok) {
+    throw new Error((j && (j.error || j.message))
+      || (r.status === 404 || r.status === 501
+        ? 'this monitor process has no ' + url.split('?')[0] + ' route — it predates the '
+          + 'endpoint. Restart the dashboard (npm run dashboard) once the route has landed.'
+        : 'HTTP ' + r.status + ' — ' + fline(text, 160)));
+  }
+  if (j === null) throw new Error('the endpoint did not return JSON');
+  return j;
+}
+/** Rows out of {loops:[…]} / {rows:[…]} / […] / ['pm','qa']. null = no array. */
+function trRows(j, keys) {
+  const arr = Array.isArray(j) ? j : farr(j, keys);
+  if (arr === null) return null;
+  return arr.map((x) => (typeof x === 'string' || typeof x === 'number'
+    ? { id: String(x) } : x)).filter((x) => x && typeof x === 'object');
+}
+
+async function trLoadLoops() {
+  TR.loading = true;
+  TR.error = null;
+  renderTraces();
+  try {
+    const j = await trFetch('/api/loops');
+    const rows = trRows(j, ['loops', 'rows', 'items', 'data', 'results']);
+    if (rows === null) {
+      throw new Error('the response carried no loops array (keys: '
+        + fline(Object.keys(j || {}).join(', '), 200) + ')');
+    }
+    TR.loops = rows;
+    TR.sql.loops = trSql(j);
+    TR.totals = (j && typeof j.totals === 'object' && !Array.isArray(j.totals)) ? j.totals : null;
+    TR.thresholds = (j && typeof j.thresholds_ms === 'object'
+      && !Array.isArray(j.thresholds_ms)) ? j.thresholds_ms : null;
+    TR.retention = fnum(fpick(j, ['retention_days'], null));
+    const db = fpick(j, ['db', 'db_path', 'database'], null);
+    if (db && typeof db !== 'object') TR.db = String(db);
+  } catch (e) {
+    TR.error = String((e && e.message) || e);
+    TR.loops = null;
+  }
+  TR.loading = false;
+  TR.at = Date.now();
+  renderTraces();
+}
+
+async function trLoadTraces(loopId) {
+  const prev = TR.traces[loopId];
+  const st = { loading: true, error: null, rows: prev ? prev.rows : null,
+               at: prev ? prev.at : null };
+  TR.traces[loopId] = st;
+  renderTraces();
+  try {
+    const j = await trFetch('/api/traces?limit=' + TR_LIMIT
+      + '&loop_id=' + encodeURIComponent(loopId));
+    const rows = trRows(j, ['traces', 'rows', 'items', 'data', 'results']);
+    if (rows === null) {
+      throw new Error('the response carried no traces array (keys: '
+        + fline(Object.keys(j || {}).join(', '), 200) + ')');
+    }
+    // Newest first. The server is expected to order these already; sorting here
+    // is only a fallback, and it is skipped unless every row has a start time.
+    const times = rows.map((t) => trTime(fpick(t, TR_START_KEYS, null)));
+    if (rows.length > 1 && times.every((t) => !isNaN(t))) {
+      rows.sort((a, b) => trTime(fpick(b, TR_START_KEYS, null))
+        - trTime(fpick(a, TR_START_KEYS, null)));
+    }
+    rows.forEach((t) => {
+      const id = trTraceId(t);
+      if (id) TR.traceLoop[id] = loopId;
+    });
+    st.rows = rows;
+    TR.sql['traces:' + loopId] = trSql(j);
+  } catch (e) {
+    st.error = String((e && e.message) || e);
+  }
+  st.loading = false;
+  st.at = Date.now();
+  renderTraces();
+}
+
+async function trLoadSpans(traceId) {
+  const prev = TR.spans[traceId];
+  const st = { loading: true, error: null, roots: prev ? prev.roots : null,
+               scan: prev ? prev.scan : null, at: prev ? prev.at : null,
+               keys: prev ? prev.keys : '', meta: prev ? prev.meta : null, missing: false };
+  TR.spans[traceId] = st;
+  renderTraces();
+  try {
+    const j = await trFetch('/api/trace/' + encodeURIComponent(traceId));
+    st.missing = j && j.found === false;
+    const roots = trRoots(j);
+    if (roots === null) {
+      throw new Error('the response carried no span array (keys: '
+        + fline(Object.keys(j || {}).join(', '), 200) + ')');
+    }
+    st.roots = roots;
+    st.scan = trScan(roots);
+    st.meta = {
+      truncated: Boolean(j && j.truncated),
+      detached: fnum(fpick(j, ['detached'], null)),
+      maxDepth: fnum(fpick(j, ['max_depth'], null)),
+      spanCount: fnum(fpick(j, ['span_count'], null)),
+      errorCount: fnum(fpick(j, ['error_count'], null)),
+      sessions: farr(j, ['sessions']) || []
+    };
+    st.keys = Array.isArray(j) ? '' : fline(Object.keys(j || {}).join(', '), 200);
+    TR.sql['trace:' + traceId] = trSql(j);
+  } catch (e) {
+    st.error = String((e && e.message) || e);
+  }
+  st.loading = false;
+  st.at = Date.now();
+  renderTraces();
+}
+
+/** One pass: the loops list, then whatever is expanded underneath it. */
+async function trRefresh() {
+  if (TR.busy) return;
+  TR.busy = true;
+  try {
+    await trLoadLoops();
+    const loops = Object.keys(TR.openLoop).filter((id) => TR.openLoop[id]);
+    await Promise.all(loops.map((id) => trLoadTraces(id)));
+    const traces = Object.keys(TR.openTrace).filter((id) => {
+      if (!TR.openTrace[id]) return false;
+      const parent = TR.traceLoop[id];
+      return !parent || TR.openLoop[parent];
+    });
+    await Promise.all(traces.map((id) => trLoadSpans(id)));
+  } catch (e) {
+    TR.error = String((e && e.message) || e);
+  } finally {
+    TR.busy = false;
+  }
+  renderTraces();
+}
+
+const trTraceId = (t) => {
+  const v = fpick(t, ['trace_id', 'traceId', 'id', 'trace'], null);
+  return v === null || typeof v === 'object' ? '' : String(v);
+};
+const trShort = (id, n) => {
+  const s = String(id || '');
+  return s.length > (n || 18) ? s.slice(0, n || 18) + '…' : s;
+};
+/** Opens the transcript drawer already in this page, through its [data-tx]
+ *  delegated hook. The path is whatever the server RECORDED — it is shown as
+ *  the tooltip and never rebuilt in the browser from cwd or anything else.
+ *  `o` is a span/trace row; its `transcript` object wins when present. */
+function trTxBtn(o) {
+  const t = (o && typeof o.transcript === 'object' && o.transcript) ? o.transcript : null;
+  const sid = (t && fpick(t, ['session_id'], null)) || trSpanSession(o);
+  if (!sid) return '';
+  const path = t ? fpick(t, ['path', 'file'], null)
+    : fpick(o, ['transcript_path', 'transcript_file'], null);
+  const api = t ? fpick(t, ['api'], null) : null;
+  if (t && t.exists === false) {
+    return '<span class="muted" style="font-size:11px" title="'
+      + esc(String(path || sid)) + '">no transcript file on disk</span>';
+  }
+  const tip = [path ? String(path) : '', api ? 'via ' + String(api) : 'session ' + String(sid)]
+    .filter(Boolean).join('\n');
+  return '<button class="txbtn" data-tx="' + esc(String(sid)) + '" title="'
+    + esc(tip) + '">▤ transcript</button>';
+}
+
+// ---- rendering -----------------------------------------------------------
+
+/** `ancestors` is one boolean per guide COLUMN (true = that ancestor was the
+ *  last child, so its column is blank). The root draws no column of its own,
+ *  which is why depth is passed separately from the column list. */
+function trGuide(ancestors, isLast, depth) {
+  let s = '';
+  for (const last of ancestors) s += last ? '   ' : '│  ';
+  if (depth > 0) s += isLast ? '└─ ' : '├─ ';
+  return s ? '<span class="trg">' + s + '</span>' : '';
+}
+
+function trNodeHtml(n, ancestors, isLast, ctx, depth) {
+  if (!n || typeof n !== 'object') return '';
+  if (ctx.count >= TR_MAX_NODES) {
+    if (ctx.capped) return '';
+    ctx.capped = true;
+    return '<div class="trn"><span class="muted">… node cap of ' + TR_MAX_NODES
+      + ' reached, the rest of this trace is not drawn</span></div>';
+  }
+  if (ctx.seen.has(n)) {
+    return '<div class="trn">' + trGuide(ancestors, isLast, depth)
+      + '<span class="muted">↩ already drawn above (the children arrays loop back)</span></div>';
+  }
+  ctx.seen.add(n);
+  ctx.count++;
+
+  const run = trRunning(n);
+  const err = trError(n);
+  const tool = trTool(n);
+  const title = [trSpanId(n) ? 'span ' + trSpanId(n) : '',
+    fline(fpick(n, ['status', 'state'], ''), 60),
+    fline(fpick(n, ['start_iso', 'started_at', 'start_time'], ''), 40),
+    fline(fpick(n, ['agent_id'], ''), 60),
+    fline(fpick(n, ['cwd'], ''), 120)].filter(Boolean).join(' · ');
+
+  let row = '<div class="trn' + (err ? ' err' : '') + (run ? ' run' : '')
+    + '" title="' + esc(title) + '">' + trGuide(ancestors, isLast, depth)
+    + '<span class="nm">' + esc(trName(n)) + '</span>';
+  if (tool) row += '<span class="trtool">' + esc(tool) + '</span>';
+  const sub = trAttr(n, ['subagent_type', 'subagent', 'agent_type', 'claude_code.subagent_type']);
+  if (sub) row += '<span class="chip">' + esc(sub) + '</span>';
+  const extra = trAttr(n, ['hook_event', 'model']);
+  if (extra) row += '<span class="chip">' + esc(extra) + '</span>';
+  const qs = trAttr(n, ['query_source', 'claude_code.query_source']);
+  if (qs) row += '<span class="chip">' + esc(qs) + '</span>';
+  row += '<span class="trd">' + esc(trDurLabel(n)) + '</span>';
+  if (run) row += '<span class="trrun blink">▶ executing' + (tool ? ' ' + esc(tool) : '') + '</span>';
+  if (err) row += '<span class="red">' + esc(trErrText(n)) + '</span>';
+  row += trTxBtn(n);
+  row += '</div>';
+
+  const kids = trChildren(n);
+  if (!kids.length) return row;
+  const childAnc = depth === 0 ? [] : ancestors.concat([isLast]);
+  if (depth >= TR_MAX_DEPTH) {
+    return row + '<div class="trn">' + trGuide(childAnc, true, depth + 1)
+      + '<span class="muted">… ' + kids.length
+      + ' deeper span(s) not drawn (depth cap ' + TR_MAX_DEPTH + ')</span></div>';
+  }
+  let out = row;
+  for (let i = 0; i < kids.length; i++) {
+    out += trNodeHtml(kids[i], childAnc, i === kids.length - 1, ctx, depth + 1);
+  }
+  return out;
+}
+
+function trTreeBlock(traceId) {
+  const sqlNote = trSqlNote('trace:' + traceId, 'this span tree', trSqlForTrace(traceId));
+  const s = TR.spans[traceId];
+  if (!s || (s.loading && !s.roots)) return '<span class="muted">loading span tree…</span>';
+  if (s.error) return '<div class="why">' + esc(s.error) + '</div>' + sqlNote;
+  if (s.missing) {
+    return '<div class="muted">the store has no spans under this trace id — it may have been '
+      + 'pruned by retention' + (TR.retention !== null ? ' (' + esc(String(TR.retention))
+        + ' days)' : '') + '</div>' + sqlNote;
+  }
+  const roots = s.roots || [];
+  if (!roots.length) {
+    return '<div class="muted">this trace has no spans'
+      + (s.keys ? ' (response keys: ' + esc(s.keys) + ')' : '') + '</div>' + sqlNote;
+  }
+  const ctx = { count: 0, capped: false, seen: new Set() };
+  let body = '';
+  for (let i = 0; i < roots.length; i++) {
+    body += trNodeHtml(roots[i], [], i === roots.length - 1, ctx, 0);
+  }
+  const scan = s.scan || trScan(roots);
+  const now = trNowNode(scan);
+  const head = now
+    ? '<div class="trnow"><b>▶ executing now:</b> ' + esc(trName(now))
+      + (trTool(now) ? ' — tool <b>' + esc(trTool(now)) + '</b>' : '')
+      + ' · ' + esc(trDurLabel(now))
+      + (scan.running.length > 1 ? ' · ' + (scan.running.length - 1)
+          + ' other span(s) still open' : '') + '</div>'
+    : '';
+  const meta = s.meta || {};
+  const sessions = (meta.sessions || []).map((t) => trTxBtn({ transcript: t })).filter(Boolean);
+  const foot = '<div class="muted" style="font-size:11px;margin-top:6px">'
+    + ctx.count + ' of ' + scan.nodes + ' span(s) drawn'
+    + (meta.spanCount !== null && meta.spanCount !== undefined
+      ? ' · ' + meta.spanCount + ' in the store' : '')
+    + (scan.errors ? ' · <span class="red">' + scan.errors + ' error span(s)</span>' : '')
+    + (meta.detached ? ' · ' + meta.detached + ' span(s) whose parent is missing are '
+      + 'drawn as extra roots' : '')
+    + (meta.truncated || scan.truncated || ctx.capped
+      ? ' · <span class="amber">truncated</span>' : '')
+    + (s.at ? ' · read ' + esc(new Date(s.at).toLocaleTimeString()) : '')
+    + '</div>'
+    + (sessions.length
+      ? '<div style="margin-top:6px;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap">'
+        + '<span class="muted" style="font-size:11px">sessions in this trace:</span>'
+        + sessions.join('') + '</div>'
+      : '');
+  return head + '<div class="trtree">' + body + '</div>' + foot + sqlNote;
+}
+
+const TR_STATE_CELL = {
+  running: '<span class="trrun blink">▶ running</span>',
+  error: '<span class="red">error</span>',
+  done: '<span class="muted">done</span>',
+  unknown: '<span class="muted">—</span>'
+};
+
+function trTracesBlock(loopId) {
+  const sqlNote = trSqlNote('traces:' + loopId, "this loop's traces", trSqlForTraces(loopId));
+  const s = TR.traces[loopId];
+  if (!s || (s.loading && !s.rows)) return '<span class="muted">loading traces…</span>';
+  if (s.error) return '<div class="why">' + esc(s.error) + '</div>' + sqlNote;
+  const rows = s.rows || [];
+  if (!rows.length) {
+    return '<div class="muted">no traces recorded for this loop yet</div>' + sqlNote;
+  }
+  const body = rows.map((t) => {
+    const id = trTraceId(t);
+    const open = Boolean(id && TR.openTrace[id]);
+    const state = trState(t);
+    const spans = fnum(fpick(t, ['span_count', 'spans', 'n_spans'], null));
+    const errs = fnum(fpick(t, ['error_count', 'errors', 'n_errors'], null));
+    const iter = fnum(fpick(t, ['loop_iteration', 'iteration', 'iter', 'latest_iteration'], null));
+    const ticket = fpick(t, ['ticket', 'ticket_iid', 'iid', 'issue'], null);
+    const detail = id ? TR.spans[id] : null;
+    const nowNode = detail && detail.scan ? trNowNode(detail.scan) : null;
+    const nowText = nowNode
+      ? (trTool(nowNode) || trName(nowNode))
+      : fpick(t, ['current_tool', 'active_tool', 'current_span', 'active_span'], null);
+    const label = id ? trShort(id, 20) : '(no trace id)';
+    const first = id
+      ? '<button class="trbtn" data-trt="' + esc(id) + '" title="' + esc(id) + '">'
+        + '<span class="car">' + (open ? '▾' : '▸') + '</span>' + esc(label) + '</button>'
+      : '<span class="muted">' + esc(label) + '</span>';
+    const cells = [
+      td(first),
+      td(esc(String(fpick(t, ['root_name', 'name', 'root_span', 'span_name'], '—')))),
+      td(iter === null ? '<span class="muted">—</span>' : String(iter), 'num'),
+      td(ticket === null || typeof ticket === 'object'
+        ? '<span class="muted">—</span>' : esc(String(ticket))),
+      td(trAgo(fpick(t, TR_START_KEYS, null))),
+      td(esc(trDurLabel(t)), 'num'),
+      td(spans === null ? '<span class="muted">—</span>' : String(spans), 'num'),
+      td(errs ? '<span class="red">' + errs + '</span>'
+        : (errs === null ? '<span class="muted">—</span>' : '0'), 'num'),
+      td(TR_STATE_CELL[state] || TR_STATE_CELL.unknown),
+      td(nowText && typeof nowText !== 'object'
+        ? '<span class="trtool">' + esc(fline(nowText, 40)) + '</span>'
+        : '<span class="muted">—</span>'),
+      td(trTxBtn(t))
+    ];
+    const main = '<tr' + (state === 'error' ? ' class="trdead"' : '') + '>'
+      + cells.join('') + '</tr>';
+    if (!open || !id) return main;
+    return main + '<tr class="trsub"><td colspan="11"><div class="trbox">'
+      + trTreeBlock(id) + '</div></td></tr>';
+  }).join('');
+  return '<div class="tw"><table><thead><tr>'
+    + th('trace') + th('root span') + th('iter', 'num') + th('ticket') + th('started')
+    + th('duration', 'num') + th('spans', 'num') + th('errors', 'num') + th('state')
+    + th('executing') + th('')
+    + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+    + (rows.length >= TR_LIMIT
+      ? '<div class="muted" style="font-size:11px;margin-top:5px">newest ' + TR_LIMIT
+        + ' only — older traces are in the DB</div>' : '')
+    + sqlNote;
+}
+
+function trLoopsPane() {
+  const th0 = TR.thresholds || {};
+  const liveMs = fnum(th0.live);
+  const idleMs = fnum(th0.idle);
+  const why = 'Every LOOP_ID the trace receiver has seen, live ones first, then anything '
+    + 'that has gone quiet. A loop that <b>was</b> running and stopped reporting is drawn in '
+    + 'red — silent death is the one failure this tab exists to catch. Expand a loop for its '
+    + 'recent traces, expand a trace for the orchestrator-and-worker span tree underneath it. '
+    + 'A LOOP_ID carries its iteration (<code>devloop#41</code>), so filter by the loop name '
+    + 'to see the whole family.'
+    + (liveMs !== null && idleMs !== null
+      ? ' The server calls a loop <b>live</b> when a span arrived within ' + esc(dur(liveMs / 1000))
+        + ', <b>idle</b> within ' + esc(dur(idleMs / 1000)) + ', and <b>dead</b> after that.'
+      : '');
+  if (TR.loading && TR.loops === null && !TR.error) {
+    return '<div class="pane wide"><h2>Loops</h2><p class="why">' + why + '</p>'
+      + '<span class="muted">reading the trace store…</span></div>';
+  }
+  if (TR.error) {
+    return '<div class="pane wide"><h2>Traces unavailable</h2>'
+      + '<p class="why">' + esc(TR.error) + '</p>'
+      + '<p class="why">Nothing else on this dashboard is affected — the Traces tab is the '
+      + 'only reader of <code>/api/loops</code>, <code>/api/traces</code> and '
+      + '<code>/api/trace/&lt;id&gt;</code>.</p></div>';
+  }
+  if (TR.loops === null) {
+    return '<div class="pane wide"><h2>Loops</h2><p class="why">' + why + '</p>'
+      + '<span class="muted">Press Refresh to read the trace store.</span></div>';
+  }
+  const q = TR.filter.trim().toLowerCase();
+  const all = TR.loops.slice();
+  const rows = q
+    ? all.filter((l) => (trLoopId(l) + ' ' + fline(fpick(l, ['name', 'loop_name', 'label'], ''), 60))
+        .toLowerCase().indexOf(q) >= 0)
+    : all;
+  rows.sort((a, b) => {
+    const oa = TR_ORDER[trLoopStatus(a).key];
+    const ob = TR_ORDER[trLoopStatus(b).key];
+    if (oa !== ob) return (oa === undefined ? 9 : oa) - (ob === undefined ? 9 : ob);
+    const ta = trTime(trLoopSeen(a));
+    const tb = trTime(trLoopSeen(b));
+    return (isNaN(tb) ? 0 : tb) - (isNaN(ta) ? 0 : ta);
+  });
+  const deadCount = rows.filter((l) => {
+    const k = trLoopStatus(l).key;
+    return k === 'dead' || k === 'stale';
+  }).length;
+
+  let unattributed = null;
+
+  const body = rows.map((l) => {
+    const id = trLoopId(l);
+    const st = trLoopStatus(l);
+    const open = Boolean(id && TR.openLoop[id]);
+    const name = fpick(l, ['loop_name', 'name', 'label', 'title'], null);
+    const iter = fnum(fpick(l, ['latest_iteration', 'iteration', 'last_iteration', 'iter'], null));
+    const traces = fnum(fpick(l, ['traces', 'trace_count', 'recent_traces', 'n_traces'], null));
+    const spans = fnum(fpick(l, ['spans', 'span_count', 'n_spans'], null));
+    const errs = fnum(fpick(l, ['errors', 'error_count', 'n_errors', 'error_spans'], null));
+    const tickets = farr(l, ['tickets']) || [];
+    if (l.attributed === false || id === '(unattributed)') unattributed = l;
+    const dot = TR_DOT[st.key] || '';
+    const inferred = st.src === 'age'
+      ? ' <span class="muted" title="the endpoint reported no status for this loop — this '
+        + 'one is inferred in the browser from the last activity">?</span>' : '';
+    const statusCell = '<span class="dot ' + dot
+      + (st.key === 'dead' || st.key === 'stale' ? ' blink' : '') + '"></span>'
+      + '<span class="' + (st.key === 'live' ? 'green'
+        : (st.key === 'dead' || st.key === 'stale' ? 'red'
+          : (st.key === 'idle' ? 'muted' : ''))) + '">' + esc(st.label) + '</span>' + inferred;
+    const first = id
+      ? '<button class="trbtn" data-trl="' + esc(id) + '" title="' + esc(id)
+        + '"><span class="car">' + (open ? '▾' : '▸') + '</span>' + esc(trShort(id, 28))
+        + '</button>'
+      : '<span class="muted">(no loop id — cannot expand)</span>';
+    const cells = [
+      td(statusCell),
+      td(first),
+      td(name && String(name) !== id ? esc(String(name)) : '<span class="muted">—</span>'),
+      td(iter === null ? '<span class="muted">—</span>' : String(iter), 'num'),
+      td(trAgo(trLoopSeen(l))),
+      td(traces === null ? '<span class="muted">—</span>' : String(traces), 'num'),
+      td(spans === null ? '<span class="muted">—</span>' : String(spans), 'num'),
+      td(errs ? '<span class="red">' + errs + '</span>'
+        : (errs === null ? '<span class="muted">—</span>' : '0'), 'num'),
+      td(tickets.length
+        ? tickets.slice(0, 4).map((x) => '<span class="chip">' + esc(fline(x, 12))
+          + '</span>').join('') + (tickets.length > 4 ? '<span class="muted">+'
+            + (tickets.length - 4) + '</span>' : '')
+        : '<span class="muted">—</span>')
+    ];
+    const cls = st.key === 'live' ? ' class="trlive"'
+      : ((st.key === 'dead' || st.key === 'stale') ? ' class="trdead"' : '');
+    const main = '<tr' + cls + '>' + cells.join('') + '</tr>';
+    if (!open || !id) return main;
+    return main + '<tr class="trsub"><td colspan="9"><div class="trbox">'
+      + trTracesBlock(id) + '</div></td></tr>';
+  }).join('');
+
+  const table = rows.length
+    ? '<div class="tw"><table><thead><tr>'
+      + th('status') + th('loop_id') + th('loop') + th('iter', 'num') + th('last activity')
+      + th('traces', 'num') + th('spans', 'num') + th('errors', 'num') + th('tickets')
+      + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+    : '<div class="muted">' + (all.length
+      ? 'no loop matches this filter (' + all.length + ' loop(s) reported)'
+      : 'no loops in the trace store yet — nothing has posted a span to the receiver') + '</div>';
+
+  const unattrSpans = unattributed
+    ? fnum(fpick(unattributed, ['spans', 'span_count'], null)) : null;
+  return '<div class="pane wide"><h2>Loops</h2><p class="why">' + why + '</p>'
+    + (deadCount
+      ? '<div class="trdeadnote"><b>' + deadCount + ' loop(s) have stopped reporting.</b> '
+        + 'A loop stops producing spans when it dies, not only when it finishes — check the '
+        + 'row(s) marked in red before assuming the work completed.</div>'
+      : '')
+    + (unattrSpans
+      ? '<div class="why"><b>(unattributed)</b> holds ' + unattrSpans + ' span(s) that arrived '
+        + 'with no <code>oneloop.loop_id</code>. A filling bucket means the '
+        + '<code>OTEL_RESOURCE_ATTRIBUTES</code> wiring in <code>src/config.ts</code> is not '
+        + 'reaching those sessions; an empty one means it is.</div>'
+      : '')
+    + table + trSqlNote('loops', 'this loops list', TR_SQL_LOOPS) + '</div>';
+}
+
+function renderTraces() {
+  setHTML('tr-body', trLoopsPane());
+  const badge = $('b-traces');
+  if (badge) {
+    if (TR.loops === null) {
+      badge.textContent = '—';
+      badge.className = 'badge';
+    } else {
+      let live = 0;
+      let dead = 0;
+      TR.loops.forEach((l) => {
+        const k = trLoopStatus(l).key;
+        if (k === 'live') live++;
+        if (k === 'dead' || k === 'stale') dead++;
+      });
+      badge.textContent = dead ? live + '/' + (live + dead) : String(live);
+      badge.className = 'badge' + (dead ? ' hot' : '');
+    }
+  }
+  const meta = $('tr-meta');
+  if (meta) {
+    const n = TR.loops === null ? null : TR.loops.length;
+    const t = TR.totals || {};
+    const bits = [];
+    if (n !== null) bits.push(n + ' loop id(s)');
+    if (fnum(t.live) !== null) bits.push(t.live + ' live');
+    if (fnum(t.traces) !== null) bits.push(t.traces + ' traces');
+    if (fnum(t.spans) !== null) bits.push(t.spans + ' spans');
+    if (fnum(t.errors)) bits.push(t.errors + ' error spans');
+    if (TR.at) bits.push('read ' + new Date(TR.at).toLocaleTimeString());
+    if (TR.busy) bits.push('refreshing…');
+    meta.textContent = bits.join(' · ');
+  }
+  const btn = $('tr-refresh');
+  if (btn) btn.disabled = TR.busy;
+}
+
+// ---- events --------------------------------------------------------------
+// Delegated, because every row here is re-rendered by the 10 s poll. Clicks on
+// a transcript button are handled by the reader's own [data-tx] listener.
+document.addEventListener('click', (e) => {
+  if (!e.target || !e.target.closest) return;
+  if (e.target.closest('[data-tx]')) return;
+  const lb = e.target.closest('[data-trl]');
+  if (lb) {
+    const id = lb.getAttribute('data-trl');
+    const open = !TR.openLoop[id];
+    TR.openLoop[id] = open;
+    renderTraces();
+    if (open && !TR.traces[id]) trLoadTraces(id);
+    return;
+  }
+  const tb = e.target.closest('[data-trt]');
+  if (tb) {
+    const id = tb.getAttribute('data-trt');
+    const open = !TR.openTrace[id];
+    TR.openTrace[id] = open;
+    renderTraces();
+    if (open && !TR.spans[id]) trLoadSpans(id);
+  }
+});
+if ($('tr-refresh')) $('tr-refresh').addEventListener('click', () => trRefresh());
+if ($('tr-filter')) {
+  const saved = localStorage.getItem('oneloop.traceFilter');
+  if (saved) { $('tr-filter').value = saved; TR.filter = saved; }
+  $('tr-filter').addEventListener('input', () => {
+    TR.filter = $('tr-filter').value;
+    localStorage.setItem('oneloop.traceFilter', TR.filter);
+    renderTraces();
+  });
+}
+// Slow poll, and only while this tab is the one you are looking at.
+setInterval(() => {
+  if (currentTab() !== 'traces') return;
+  if (document.visibilityState === 'hidden') return;
+  const auto = $('tr-auto');
+  if (auto && !auto.checked) return;
+  trRefresh();
+}, 10000);
 
 // ----------------------------------------------------------------- poll
 async function tick() {

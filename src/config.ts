@@ -128,6 +128,163 @@ export function provider(): Provider {
  * ONELOOP_SESSION_PATH to override when you deliberately want sessions to see
  * a narrower PATH than the supervisor.
  */
+// ------------------------------------------------------------- OpenTelemetry
+
+/**
+ * config/otel.json, typed. Everything here is data on purpose: the whole point
+ * of emitting STANDARD OTLP is that repointing the fleet at Laminar, Jaeger or
+ * a Grafana Alloy collector — or switching telemetry off entirely — is an edit
+ * to a JSON file, never a code change.
+ */
+export interface OtelConfig {
+  enabled: boolean;
+  endpoint: string;
+  protocol: string;
+  serviceName: string;
+  exporters: { traces: string; metrics: string; logs: string };
+  logToolDetails: boolean;
+  /** PRIVACY: both default OFF — they put prompt/response TEXT into spans. */
+  logUserPrompts: boolean;
+  logAssistantResponses: boolean;
+  metricExportIntervalMs: number;
+  logsExportIntervalMs: number;
+  spanScheduleDelayMs: number;
+  exporterTimeoutMs: number;
+  resourceAttributes: Record<string, string>;
+}
+
+const OTEL_DEFAULTS: OtelConfig = {
+  enabled: true,
+  endpoint: 'http://127.0.0.1:5050/otlp',
+  protocol: 'http/json',
+  serviceName: 'one-loop',
+  exporters: { traces: 'otlp', metrics: 'otlp', logs: 'otlp' },
+  logToolDetails: true,
+  logUserPrompts: false,
+  logAssistantResponses: false,
+  metricExportIntervalMs: 10_000,
+  logsExportIntervalMs: 10_000,
+  spanScheduleDelayMs: 2_000,
+  exporterTimeoutMs: 5_000,
+  resourceAttributes: {},
+};
+
+/**
+ * Spans carry tool arguments, file paths and (if the prompt flags were ever
+ * turned on) model-written text. None of that may leave this machine, so a
+ * non-loopback endpoint is refused rather than silently honoured. Deliberately
+ * a DOWNGRADE, not a throw: observability must never be able to stop the fleet.
+ */
+function isLoopbackEndpoint(endpoint: string): boolean {
+  try {
+    const h = new URL(endpoint).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.startsWith('127.');
+  } catch {
+    return false;
+  }
+}
+
+let otelCache: OtelConfig | null = null;
+
+/** config/otel.json with defaults + env overrides. Missing/broken file → defaults. */
+export function otelConfig(): OtelConfig {
+  if (otelCache) return otelCache;
+  let raw: Partial<OtelConfig> = {};
+  try {
+    raw = JSON.parse(readFileSync(resolve(ROOT, 'config/otel.json'), 'utf8')) as Partial<OtelConfig>;
+  } catch { /* no file yet, or hand-edited into invalid JSON — run on defaults */ }
+
+  const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+  const str = (v: unknown, d: string) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : d);
+  const num = (v: unknown, d: number) =>
+    (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : d);
+
+  const cfg: OtelConfig = {
+    enabled: bool(raw.enabled, OTEL_DEFAULTS.enabled),
+    endpoint: str(raw.endpoint, OTEL_DEFAULTS.endpoint),
+    protocol: str(raw.protocol, OTEL_DEFAULTS.protocol),
+    serviceName: str(raw.serviceName, OTEL_DEFAULTS.serviceName),
+    exporters: {
+      traces: str(raw.exporters?.traces, OTEL_DEFAULTS.exporters.traces),
+      metrics: str(raw.exporters?.metrics, OTEL_DEFAULTS.exporters.metrics),
+      logs: str(raw.exporters?.logs, OTEL_DEFAULTS.exporters.logs),
+    },
+    logToolDetails: bool(raw.logToolDetails, OTEL_DEFAULTS.logToolDetails),
+    logUserPrompts: bool(raw.logUserPrompts, OTEL_DEFAULTS.logUserPrompts),
+    logAssistantResponses: bool(raw.logAssistantResponses, OTEL_DEFAULTS.logAssistantResponses),
+    metricExportIntervalMs: num(raw.metricExportIntervalMs, OTEL_DEFAULTS.metricExportIntervalMs),
+    logsExportIntervalMs: num(raw.logsExportIntervalMs, OTEL_DEFAULTS.logsExportIntervalMs),
+    spanScheduleDelayMs: num(raw.spanScheduleDelayMs, OTEL_DEFAULTS.spanScheduleDelayMs),
+    exporterTimeoutMs: num(raw.exporterTimeoutMs, OTEL_DEFAULTS.exporterTimeoutMs),
+    resourceAttributes: {},
+  };
+  if (raw.resourceAttributes && typeof raw.resourceAttributes === 'object') {
+    for (const [k, v] of Object.entries(raw.resourceAttributes)) {
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+        cfg.resourceAttributes[k] = String(v);
+      }
+    }
+  }
+
+  // Env wins over the file so telemetry can be killed or repointed for one run
+  // (`ONELOOP_OTEL=0 npm run supervisor`) without editing tracked config.
+  const flag = envOr('ONELOOP_OTEL', '').toLowerCase();
+  if (flag === '0' || flag === 'false' || flag === 'off') cfg.enabled = false;
+  if (flag === '1' || flag === 'true' || flag === 'on') cfg.enabled = true;
+  cfg.endpoint = envOr('ONELOOP_OTEL_ENDPOINT', cfg.endpoint);
+
+  if (cfg.enabled && !isLoopbackEndpoint(cfg.endpoint) && envOr('ONELOOP_OTEL_ALLOW_REMOTE', '') !== '1') {
+    console.warn(
+      `[otel] endpoint ${cfg.endpoint} is not loopback — telemetry DISABLED. ` +
+      'Spans carry tool arguments and file paths; set ONELOOP_OTEL_ALLOW_REMOTE=1 only if ' +
+      'you genuinely intend to ship them off this machine.',
+    );
+    cfg.enabled = false;
+  }
+
+  otelCache = cfg;
+  return cfg;
+}
+
+export const otelEnabled = (): boolean => otelConfig().enabled;
+
+/**
+ * Fleet-wide telemetry variables for the session env.
+ *
+ * These are CONSTANTS for every session, so they belong in BASE_ENV. The
+ * per-spawn half — OTEL_RESOURCE_ATTRIBUTES carrying loop identity — is built
+ * in src/lib/loopid.ts and merged in run-iteration.ts, because it changes on
+ * every spawn. Empty object when disabled: the session then sees no OTEL_* at
+ * all and behaves exactly as it did before this existed.
+ */
+export function otelEnv(): Record<string, string> {
+  const c = otelConfig();
+  if (!c.enabled) return {};
+  const e: Record<string, string> = {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    // REQUIRED for traces/spans — without it you get metrics and logs only,
+    // and the interaction -> tool -> subagent tree never appears.
+    CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+    OTEL_TRACES_EXPORTER: c.exporters.traces,
+    OTEL_METRICS_EXPORTER: c.exporters.metrics,
+    OTEL_LOGS_EXPORTER: c.exporters.logs,
+    OTEL_EXPORTER_OTLP_PROTOCOL: c.protocol,
+    OTEL_EXPORTER_OTLP_ENDPOINT: c.endpoint,
+    OTEL_SERVICE_NAME: c.serviceName,
+  };
+  // Tool/subagent METADATA on spans (names, subagent_type) — not prompt text.
+  if (c.logToolDetails) e.OTEL_LOG_TOOL_DETAILS = '1';
+  // Prompt/response TEXT. Off by default; see the privacy comment in
+  // config/otel.json before ever turning these on.
+  if (c.logUserPrompts) e.OTEL_LOG_USER_PROMPTS = '1';
+  if (c.logAssistantResponses) e.OTEL_LOG_ASSISTANT_RESPONSES = '1';
+  if (c.metricExportIntervalMs > 0) e.OTEL_METRIC_EXPORT_INTERVAL = String(c.metricExportIntervalMs);
+  if (c.logsExportIntervalMs > 0) e.OTEL_LOGS_EXPORT_INTERVAL = String(c.logsExportIntervalMs);
+  if (c.spanScheduleDelayMs > 0) e.OTEL_BSP_SCHEDULE_DELAY = String(c.spanScheduleDelayMs);
+  if (c.exporterTimeoutMs > 0) e.OTEL_EXPORTER_OTLP_TIMEOUT = String(c.exporterTimeoutMs);
+  return e;
+}
+
 function defaultSessionPath(): string {
   const parts = (process.env.PATH ?? '').split(':').filter(Boolean);
   const nodeDir = dirname(process.execPath);
@@ -145,6 +302,12 @@ function buildBaseEnv(): Record<string, string> {
     LANG: 'en_US.UTF-8',
   };
   if (process.env.ONELOOP_ALLOW_1M_CONTEXT !== '1') env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
+
+  // Telemetry. Added HERE, above the litellm early-return, because this env
+  // REPLACES the subprocess environment: an OTEL_* variable exported in the
+  // supervisor's shell reaches the session only if it is written in this
+  // object. Both providers get it — the collector is local either way.
+  Object.assign(env, otelEnv());
 
   if (provider() === 'litellm') {
     const base = envOr('LITELLM_BASE_URL', 'https://litellm.arbisoft.com');
