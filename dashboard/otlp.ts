@@ -907,10 +907,73 @@ export function loopsSummary(): Record<string, unknown> {
     };
   });
 
+  // ---- merge in the loops the SCHEDULER knows about -----------------------
+  // Spans alone are the wrong source of truth for "which loops exist". A loop
+  // that is running perfectly but whose telemetry is misconfigured, disabled,
+  // or blocked would simply VANISH from this view — the operator sees an empty
+  // screen and concludes nothing is running, which is the same silent-failure
+  // mode the tracing was added to catch, just relocated.
+  //
+  // So: heartbeats + sessions decide the roster and liveness (SQLite, written
+  // by the supervisor itself, no telemetry dependency); spans only ENRICH a row
+  // with its trace tree. A loop with no spans shows as running-but-untraced,
+  // and `traced:false` tells you the telemetry is what is broken, not the loop.
+  const byName = new Map(loops.filter((l) => l.loop_name).map((l) => [l.loop_name as string, l]));
+  const beats = rows<{ loop: string; last_run: string | null; last_ok: string | null; last_error: string | null }>(
+    'SELECT loop, last_run, last_ok, last_error FROM heartbeats');
+  const liveSessions = rows<{ loop: string; n: number }>(
+    'SELECT loop, COUNT(*) n FROM sessions WHERE ended_at IS NULL GROUP BY loop');
+  const liveByLoop = new Map(liveSessions.map((s) => [s.loop, s.n]));
+
+  for (const b of beats) {
+    const beatAge = b.last_run ? now - parseTs(b.last_run) : Infinity;
+    const running = (liveByLoop.get(b.loop) ?? 0) > 0;
+    // A running session beats any age calculation: the loop is demonstrably up.
+    const beatStatus = running ? 'live'
+      : !Number.isFinite(beatAge) ? 'unknown'
+        : beatAge <= LIVE_MS ? 'live' : beatAge <= IDLE_MS ? 'idle' : 'dead';
+
+    const existing = byName.get(b.loop);
+    if (existing) {
+      // Scheduler truth wins for liveness; span data stays as enrichment.
+      existing.status = beatStatus;
+      (existing as Record<string, unknown>).running_sessions = running ? liveByLoop.get(b.loop) : 0;
+      (existing as Record<string, unknown>).last_run = b.last_run;
+      (existing as Record<string, unknown>).last_error = b.last_error;
+      (existing as Record<string, unknown>).traced = true;
+      continue;
+    }
+    // Known to the scheduler, invisible to telemetry — the case that used to
+    // disappear entirely.
+    loops.push({
+      loop_id: `oneloop.${b.loop}`, loop_name: b.loop,
+      latest_iteration: null, iterations: 0, traces: 0, spans: 0, errors: 0,
+      sessions: liveByLoop.get(b.loop) ?? 0, tickets: [], total_span_ms: 0,
+      first_activity: b.last_run ?? '', last_activity: b.last_run ?? '',
+      idle_ms: Number.isFinite(beatAge) ? Math.max(0, Math.round(beatAge)) : null,
+      status: beatStatus, latest_trace_id: null, attributed: true,
+      running_sessions: running ? liveByLoop.get(b.loop) : 0,
+      last_run: b.last_run, last_error: b.last_error,
+      traced: false,
+    } as unknown as (typeof loops)[number]);
+  }
+  for (const l of loops) {
+    const r = l as Record<string, unknown>;
+    if (r.traced === undefined) r.traced = l.spans > 0;
+  }
+  loops.sort((a, b) => {
+    const rank = (s: string) => (s === 'live' ? 0 : s === 'idle' ? 1 : s === 'unknown' ? 2 : 3);
+    return rank(a.status) - rank(b.status) || (b.spans - a.spans);
+  });
+
   return {
     generated_at: new Date().toISOString(),
     thresholds_ms: { live: LIVE_MS, idle: IDLE_MS },
     retention_days: RETENTION_DAYS,
+    // True when the roster came only from spans — i.e. telemetry is the sole
+    // source and an outage would blind this view.
+    telemetry_only: beats.length === 0,
+    untraced_loops: loops.filter((l) => (l as Record<string, unknown>).traced === false).length,
     loops,
     totals: {
       // Loop counts exclude the '(unattributed)' bucket — it is a wiring

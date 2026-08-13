@@ -3011,8 +3011,11 @@ function trLoopsPane() {
   const th0 = TR.thresholds || {};
   const liveMs = fnum(th0.live);
   const idleMs = fnum(th0.idle);
-  const why = 'Every LOOP_ID the trace receiver has seen, live ones first, then anything '
-    + 'that has gone quiet. A loop that <b>was</b> running and stopped reporting is drawn in '
+  const why = 'Every loop the SCHEDULER knows about, plus any LOOP_ID the trace receiver has '
+    + 'seen — live ones first, then anything quiet. The roster and liveness come from '
+    + 'heartbeats and sessions, NOT from spans, so a loop whose telemetry is broken still '
+    + 'appears here (marked <b>no telemetry</b>) instead of vanishing. '
+    + 'A loop that <b>was</b> reporting and stopped is drawn in '
     + 'red — silent death is the one failure this tab exists to catch. Expand a loop for its '
     + 'recent traces, expand a trace for the orchestrator-and-worker span tree underneath it. '
     + 'A LOOP_ID carries its iteration (<code>devloop#41</code>), so filter by the loop name '
@@ -3112,17 +3115,33 @@ function trLoopsPane() {
       + th('traces', 'num') + th('spans', 'num') + th('errors', 'num') + th('tickets')
       + '</tr></thead><tbody>' + body + '</tbody></table></div>'
     : '<div class="muted">' + (all.length
-      ? 'no loop matches this filter (' + all.length + ' loop(s) reported)'
+      ? 'no loop matches this filter (' + all.length + ' loop(s) known)'
       : 'no loops in the trace store yet — nothing has posted a span to the receiver') + '</div>';
 
   const unattrSpans = unattributed
     ? fnum(fpick(unattributed, ['spans', 'span_count'], null)) : null;
   return '<div class="pane wide"><h2>Loops</h2><p class="why">' + why + '</p>'
-    + (deadCount
-      ? '<div class="trdeadnote"><b>' + deadCount + ' loop(s) have stopped reporting.</b> '
-        + 'A loop stops producing spans when it dies, not only when it finishes — check the '
-        + 'row(s) marked in red before assuming the work completed.</div>'
-      : '')
+    + (() => {
+        // Two very different conditions were previously reported as one. A loop
+        // that reported and went silent may have died mid-work; a loop that
+        // never reported at all just has no telemetry wired. Conflating them
+        // sends you hunting for a dead agent that was never running.
+        const untraced = all.filter((l) => l.traced === false).length;
+        const wentQuiet = Math.max(0, deadCount - untraced);
+        let out = '';
+        if (wentQuiet) {
+          out += '<div class="trdeadnote"><b>' + wentQuiet + ' loop(s) stopped reporting.</b> '
+            + 'A loop stops producing spans when it dies, not only when it finishes — check '
+            + 'those rows before assuming the work completed.</div>';
+        }
+        if (untraced) {
+          out += '<div class="why"><b>' + untraced + ' loop(s) have no telemetry.</b> '
+            + 'The scheduler has run them, but no span ever arrived — so the trace tree is '
+            + 'empty for them while the loop itself may be perfectly healthy. That is a '
+            + 'wiring problem in the exporter, not a dead loop.</div>';
+        }
+        return out;
+      })()
     + (unattrSpans
       ? '<div class="why"><b>(unattributed)</b> holds ' + unattrSpans + ' span(s) that arrived '
         + 'with no <code>oneloop.loop_id</code>. A filling bucket means the '
