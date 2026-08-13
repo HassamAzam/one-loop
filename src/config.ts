@@ -7,7 +7,8 @@
  * the GitLab MCP server definition, the structural read-only tool denylist,
  * and typed loaders for the JSON files under config/.
  */
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +93,55 @@ export const GITLAB_PROJECT = envOr('GITLAB_PROJECT', 'arbisoft/erp');
  * allowance remains — a real charge. Off by default for the whole fleet;
  * set ONELOOP_ALLOW_1M_CONTEXT=1 to opt back in.
  */
+/**
+ * Which Claude Code to spawn.
+ *
+ * The SDK ships its OWN cli.js and spawns that by default. That build supports
+ * metrics and logs telemetry but NOT traces: it has no
+ * CLAUDE_CODE_ENHANCED_TELEMETRY_BETA at all (verified by string-searching both
+ * artefacts — the installed binary has it, the bundled 11MB cli.js does not).
+ * So with the SDK default, every OTel var is set correctly, the receiver is
+ * healthy, and not one span is ever emitted — a silent no-op with no error
+ * anywhere, which cost a full debugging session to localise.
+ *
+ * Pointing pathToClaudeCodeExecutable at the INSTALLED binary fixes it. The SDK
+ * treats a path with no .js extension as a native binary and execs it directly.
+ *
+ * Two consequences to be aware of:
+ *  - Version skew. The SDK (0.1.77) then drives whatever CLI is installed. That
+ *    is the normal arrangement for the CLI, but it is a coupling this repo now
+ *    depends on, so ONELOOP_CLAUDE_BINARY=off restores the bundled cli.js if a
+ *    future CLI breaks the stream protocol.
+ *  - The native binary resolves the login credential through the macOS
+ *    keychain, which needs the user identity that BASE_ENV strips. See
+ *    IDENTITY_VARS below — without them the session dies with "Not logged in".
+ *
+ * Returns undefined when no override applies, letting the SDK use its default.
+ */
+export function claudeExecutablePath(): string | undefined {
+  const setting = envOr('ONELOOP_CLAUDE_BINARY', 'auto');
+  if (setting === 'off') return undefined;                 // deliberate opt-out
+  if (setting !== 'auto') return setting;                  // explicit path wins
+
+  // Auto-detect: prefer whatever `claude` on PATH resolves to, as long as it is
+  // a real binary rather than a .js shim.
+  try {
+    const which = execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim();
+    if (which && !which.endsWith('.js')) {
+      const real = realpathSync(which);
+      if (!real.endsWith('.js')) return real;
+    }
+  } catch { /* not on PATH — fall through to the SDK default */ }
+  return undefined;
+}
+
+/**
+ * User identity the macOS keychain lookup needs. Not secrets — just who the
+ * process is running as. Omitting them is what made the native binary report
+ * "Not logged in" despite a perfectly good `claude login`.
+ */
+const IDENTITY_VARS = ['USER', 'LOGNAME', 'SHELL', 'TMPDIR'] as const;
+
 const AUTH_VARS_NEVER_FORWARDED = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
@@ -301,6 +351,11 @@ function buildBaseEnv(): Record<string, string> {
     HOME: process.env.HOME ?? '',
     LANG: 'en_US.UTF-8',
   };
+  // Identity for the keychain lookup — see IDENTITY_VARS. Never a secret.
+  for (const v of IDENTITY_VARS) {
+    const val = process.env[v];
+    if (typeof val === 'string' && val !== '') env[v] = val;
+  }
   if (process.env.ONELOOP_ALLOW_1M_CONTEXT !== '1') env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1';
 
   // Telemetry. Added HERE, above the litellm early-return, because this env

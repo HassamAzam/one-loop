@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { feedPickup, feedStart, feedDone, feedFromResult } from './lib/feed.js';
 import {
-  BASE_ENV, READONLY_DISALLOWED, ROOT, mcpServersFor, resolveModel, type LoopName,
+  BASE_ENV, READONLY_DISALLOWED, ROOT, claudeExecutablePath, mcpServersFor, resolveModel, type LoopName,
 } from './config.js';
 import {
   db, logEvent, openGate, cacheTicket, sessionStart, sessionEnd,
@@ -137,6 +137,9 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
           ...otelSpawnEnv(identity),
           ...(o.port ? { PORT: String(o.port) } : {}),
         },
+        // Spawn the INSTALLED Claude Code, not the SDK's bundled cli.js — the
+        // bundled build cannot emit trace spans at all. undefined = SDK default.
+        pathToClaudeCodeExecutable: claudeExecutablePath(),
         abortController: ac,
       },
     } as Parameters<typeof query>[0]);
