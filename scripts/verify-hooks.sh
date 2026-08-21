@@ -112,8 +112,23 @@ run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitl
 expect_deny "ticket MR targeting stage denied (base is dev)"
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"dev"}}' ONELOOP_SIZE_LABEL=Minor
 expect_allow "ticket MR targeting dev allowed"
+# The dev -> stage cases below depend on whether THIS fleet configures that
+# promotion. Lane A (loop) runs with "promotions": [] so it owns dev alone and
+# cannot merge into the other lane's branch; a fleet with the default topology
+# still promotes. Read the config rather than hardcoding one lane's answer —
+# a suite that asserts a topology is a second source of truth for it, which is
+# the exact drift this repo keeps paying for.
+DEV_STAGE_AUTO=$(ONELOOP_HOME="$ROOT" node -e '
+  const b = require("'"$ROOT"'/hooks/_common.js").branching();
+  const e = b.promotions.find((p) => p.from === "dev" && p.to === "stage");
+  process.stdout.write(e && e.auto ? "yes" : "no");
+')
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage"}}'
-expect_allow "promotion MR dev -> stage allowed for devloop"
+if [ "$DEV_STAGE_AUTO" = "yes" ]; then
+  expect_allow "promotion MR dev -> stage allowed for devloop (edge configured)"
+else
+  expect_deny "promotion MR dev -> stage denied (no such edge in this fleet's config)"
+fi
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage","remove_source_branch":true}}'
 expect_deny "promotion MR that would delete the source branch denied"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage"}}'

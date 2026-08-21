@@ -357,11 +357,18 @@ function branching() {
     raw = JSON.parse(fs.readFileSync(path.join(ONELOOP, 'config', 'branching.json'), 'utf8'));
   } catch (_) { /* defaults */ }
   const arr = (v, d) => (Array.isArray(v) && v.length ? v : d);
+  // `protected: []` SHOULD fall back to the defaults — an empty protected list
+  // would mean "nothing is protected", and the safe reading of a config that
+  // says that is that it is broken. `promotions: []` is the opposite: it is a
+  // meaningful, deliberate "this fleet promotes nothing", and collapsing it
+  // into the defaults would silently re-authorise the dev -> stage merge for a
+  // fleet configured to own exactly one branch. Declared-vs-absent, not empty.
+  const promotionsDeclared = Array.isArray(raw.promotions);
   branchingCache = {
     base: typeof raw.base === 'string' && raw.base ? raw.base : BRANCHING_DEFAULTS.base,
     sizeRouting: raw.sizeRouting === true,
     protected: arr(raw.protected, BRANCHING_DEFAULTS.protected).map(String),
-    promotions: arr(raw.promotions, BRANCHING_DEFAULTS.promotions)
+    promotions: (promotionsDeclared ? raw.promotions : BRANCHING_DEFAULTS.promotions)
       .filter((p) => p && typeof p.from === 'string' && typeof p.to === 'string')
       .map((p) => ({
         from: String(p.from), to: String(p.to),

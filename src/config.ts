@@ -111,7 +111,16 @@ export function branchingConfig(): BranchingConfig {
 
   const strList = (v: unknown, d: string[]): string[] =>
     (Array.isArray(v) && v.every((x) => typeof x === 'string') && v.length ? v as string[] : d);
-  const promos = Array.isArray(raw.promotions)
+  /**
+   * An explicitly declared EMPTY promotions array means "this fleet promotes
+   * nothing", and must not be read as "the key is missing, use the defaults".
+   * Those are opposite intentions and the fallback silently inverted one into
+   * the other: `"promotions": []` still resolved to the built-in dev -> stage
+   * auto edge, so a fleet configured to own one branch would have merged into
+   * another one. Distinguish DECLARED from ABSENT, and only fall back on absent.
+   */
+  const promotionsDeclared = Array.isArray(raw.promotions);
+  const promos = promotionsDeclared
     ? (raw.promotions as unknown[])
         .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
         .filter((p) => typeof p.from === 'string' && typeof p.to === 'string')
@@ -129,7 +138,7 @@ export function branchingConfig(): BranchingConfig {
     base: envOr('ONELOOP_BASE_BRANCH', typeof raw.base === 'string' && raw.base ? raw.base : BRANCHING_DEFAULTS.base),
     sizeRouting: raw.sizeRouting === true,
     protectedBranches: strList(raw.protected, BRANCHING_DEFAULTS.protectedBranches),
-    promotions: promos.length ? promos : BRANCHING_DEFAULTS.promotions,
+    promotions: promotionsDeclared ? promos : BRANCHING_DEFAULTS.promotions,
     ticketMerge: {
       actor: typeof tm.actor === 'string' ? tm.actor : BRANCHING_DEFAULTS.ticketMerge.actor,
       requiresLabel: typeof tm.requiresLabel === 'string' && tm.requiresLabel
