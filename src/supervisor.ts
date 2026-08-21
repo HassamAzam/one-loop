@@ -33,7 +33,7 @@ import { deployGate, lastDeploy, recordDeploy } from './lib/deploys.js';
 import { reportAuth } from './lib/auth.js';
 import { quotaConfig, quotaPause, shouldPause, windowUsage } from './lib/quota.js';
 import { isReachable, networkGate } from './lib/reachability.js';
-import { reapMergedWorktrees } from './lib/worktrees.js';
+import { canLeasePort, reapMergedWorktrees } from './lib/worktrees.js';
 import { runScan, runWorker, runOrchestrator, type WorkItem } from './run-iteration.js';
 import { ALL_LOOPS, LOOPS, UNKNOWN_ENABLED, loopByName, type LoopSpec } from './loops/index.js';
 import {
@@ -118,6 +118,25 @@ function due(loop: LoopSpec, now: number): boolean {
 }
 
 /**
+ * Devloop's capacity gate. A ticket with nowhere to run is HELD, not failed:
+ * the port pool being full is the concurrency limit doing its job, and the
+ * next scan re-offers the ticket the moment a merge frees a lease.
+ */
+const portHoldLogged = new Map<number, number>();
+function devPortGate(item: WorkItem): boolean {
+  if (canLeasePort(item.iid)) return true;
+  const last = portHoldLogged.get(item.iid) ?? 0;
+  if (Date.now() - last > 3600_000) {
+    portHoldLogged.set(item.iid, Date.now());
+    logEvent({
+      loop: 'devloop', ticket: item.iid, event: 'devloop_waiting_port',
+      detail: 'all dev-server ports leased; waiting for a ticket to merge',
+    });
+  }
+  return false;
+}
+
+/**
  * QA's deploy gate, applied to SCAN RESULTS rather than inside the QA prompt.
  *
  * 'In QA' means merged and promoted — not deployed. A human puts the shadow
@@ -158,7 +177,9 @@ async function iterate(loop: LoopSpec): Promise<void> {
     detail: JSON.stringify({ found: scanned.map((i) => i.iid) }),
   });
 
-  const items = loop.name === 'qa' ? scanned.filter(qaDeployGate) : scanned;
+  const items = loop.name === 'qa' ? scanned.filter(qaDeployGate)
+    : loop.name === 'devloop' ? scanned.filter(devPortGate)
+      : scanned;
 
   for (const item of items) {
     const key = `${loop.name}:${item.iid}`;

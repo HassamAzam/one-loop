@@ -194,6 +194,22 @@ export function leaseWorktree(iid: number, slug: string, base: string = BASE_BRA
   return { dir, port, branch };
 }
 
+/**
+ * Can a devloop worker for this ticket get a port right now?
+ *
+ * The port pool IS the dev concurrency limit, and leases are released on MERGE
+ * rather than on success (a ticket in review keeps its worktree for the fix
+ * cycle). So with the pool full, dispatching a fourth ticket means leasing
+ * inside runWorker, throwing `no free port lease`, and logging a worker_error
+ * every five minutes for a condition that is not an error at all — it is the
+ * limit working. Ask BEFORE spending a session on it.
+ */
+export function canLeasePort(iid: number): boolean {
+  const leases = readLeases();
+  if (Object.values(leases).some((v) => v.iid === iid)) return true;   // already holds one
+  return POOL.some((p) => !leases[p]);
+}
+
 /** Release the port lease held for a ticket (worktree may outlive the lease). */
 export function releasePort(iid: number): void {
   const leases = readLeases();
