@@ -77,8 +77,11 @@ result. Run these five queries in order and emit one work item per hit:
       If it is true, emit nothing: the ball is with CodeReview, not you.
 3. list_issues labels ["Ready to be Merged (Approved)","AI"], state "opened" -> kind "merge",
    hint "mr:<mr_iid>" once you have resolved the MR the same way as step 2.
-4. list_issues labels ["In Progress","AI"], state "opened", updated_at older than 3 hours
-   -> kind "repair" (the claim likely died; artifacts decide the fix).
+4. list_issues labels ["In Progress","AI"], state "opened", updated_at older than 40 minutes
+   -> kind "repair" (the claim died, or a session ended mid-flight; artifacts decide the fix).
+   Emit these even if you think work may still be running: the supervisor refuses to start
+   a second worker on a ticket that is genuinely in flight, so a false positive costs
+   nothing, while a missed one strands the ticket until someone notices.
 ${promo ? `5. Nothing to emit for promotions — the "merge" item covers ${promo.from} -> ${promo.to}.` : ''}
 
 Put the ticket's size marker (Minor/Major) in "hint" when you see one; it no longer picks
@@ -104,8 +107,9 @@ ${workspace}`;
     if (item.kind === 'repair') {
       return `${header}
 
-REPAIR: the ticket sits In Progress + AI with no activity for >3h. Move the state machine to
-wherever the artifacts say it should be:
+REPAIR: the ticket sits In Progress + AI with no recent activity — a session died, timed out,
+or ended while something was still running. Read the worktree and the branch first: the work
+may be nearly done. Move the state machine to wherever the artifacts say it should be:
 - Open MR on ${BRANCH_PREFIX}/ticket-${item.iid}-* with a green (or absent) pipeline -> swap
   In Progress -> In Review (dev_to_review).
 - Branch with commits but no MR -> resume: create the MR against ${base}, attach the demo if
@@ -196,8 +200,11 @@ Protocol, in order:${qaContext}
      precedent. That is ENOUGH.
    - Logic, state, API, query or migration change: run the relevant tests. Boot the dev
      server only if the behaviour cannot be judged without exercising it in a browser.
-   NEVER poll with long sleeps. One bounded wait (~60s) if you do start a server; if it is
-   not ready, say so and move on.
+   NEVER poll with long sleeps, and never background a long job and end your turn expecting
+   to be told how it went — your session ends when you stop, and nothing reports back into
+   it. One bounded wait (~60s) if you do start a server or a slow suite; if it is not ready,
+   say so in your report and move on. Commit and push what you have first, so the next
+   iteration resumes from the branch rather than starting over.
 6. DEMO — attach it to the MR, not just the ticket, using the create-demo skill.
    - User-visible change: BEFORE and AFTER of exactly what the ticket describes, embedded in
      the MR description under a "## Demo" heading, annotated.

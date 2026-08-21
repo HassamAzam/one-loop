@@ -135,6 +135,14 @@ export function commonRules(role: LoopName): string {
   refuse and mention it in your final summary.
 - Your final assistant message is your report to the supervisor: state what you did,
   what you verified, and anything a human must act on. Keep it terse.
+- WHEN YOU STOP, THE SESSION IS OVER. There is no "I'll report back when the build
+  finishes", no notification that reaches you afterwards, and no resumption of this
+  session — the supervisor starts a FRESH one next iteration. So never end your turn
+  waiting on something: either wait for it inline (bounded — see your loop's limit), or
+  stop and say plainly that it was still running and what you had finished. Do not
+  background a process and hand off to a waiter; nothing will read it. Anything you
+  leave on disk (a worktree, commits, a pushed branch) IS the handoff, because the next
+  iteration resumes from artifacts.
 
 ## End-of-run markers (optional, own line, in your final message)
 These are read by the supervisor, not by a person, so spell them exactly. Emit at most
