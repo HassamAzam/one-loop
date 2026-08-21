@@ -1,0 +1,31 @@
+{
+  "_comment": "How this fleet deploys to the ws-ai-demo box, and how it PROVES the deploy landed. Shared by both fleets — one-loop deploys 'dev', one-shot deploys 'stage' — and the branch is deliberately NOT written here: it comes from branching.json deployGate.ref, which already differs per lane. That keeps this file byte-identical across the two repos so it can be synced like any other shared code.",
+
+  "_comment_security": "THE COMMAND IS BUILT ONLY FROM THIS FILE. No value from a ticket, an MR, an agent's output or a Slack message is ever interpolated into the ssh invocation. sudo on the box is NOPASSWD, so the runner has effective root there — this is the security boundary, not a nicety. 'ref' and 'remote' are additionally regex-validated at the call site before they reach a shell.",
+  "enabled": true,
+
+  "host": "ibrahim@172.30.1.64",
+  "remote": "wsai",
+  "scriptDir": "/home/erp_user/demo",
+  "script": "./erp_demo_full_build.sh",
+  "repoDir": "/home/erp_user/demo/erp_app",
+  "venv": "/home/erp_user/demo/erp_venv",
+  "supervisorPrefix": "demo_erp",
+  "lockFile": "/home/erp_user/demo/.fleet-deploy.lock",
+
+  "_comment_health": "curl runs ON the box against loopback with an explicit Host header, because DNS for ws-ai-demo.arbisoft.com is still NXDOMAIN and the raw IP is not in Django's [allowed_hosts] (it would 400).",
+  "healthUrl": "https://127.0.0.1/",
+  "hostHeader": "ws-ai-demo.arbisoft.com",
+
+  "_comment_packages": "npm install re-resolves every dependency to latest because no lockfile is committed, and it has broken the frontend build before. Never pass true speculatively — the runner decides per deploy by diffing package.json / requirements/ against the target ref, and only then opts in.",
+  "autoDetectPackages": true,
+
+  "_comment_timeouts": "6-8 min incremental, ~18 min for a large jump, and roughly double within 30 min of the box's daily ~01:0x reboot (Wazuh runs a full FIM baseline scan on boot and floods the same audit queue the build competes for). 35 min is the hard cap; the runner doubles it when uptime is under rebootGraceMin. settleMs is the pause before re-reading supervisor PIDs to rule out a crash-loop.",
+  "timeoutMs": 2100000,
+  "rebootGraceMin": 30,
+  "settleMs": 90000,
+  "pollMs": 15000,
+
+  "_comment_lock": "One box, one checkout, one database. Only one lane can have a live QA target at a time, and a deploy by one lane silently invalidates the other lane's in-flight QA — the exact false-green this whole gate exists to prevent. The lock lives ON THE BOX because the box is the contended resource; a lockfile inside either repo's state/ would be invisible to the other lane.",
+  "lockTtlMs": 5400000
+}

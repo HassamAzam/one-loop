@@ -10,6 +10,7 @@
     "approver": "tsx slack/approver.ts",
     "blockers:once": "tsx dashboard/blockers.ts --once",
     "listener": "tsx slack/listener.ts",
+    "deploy": "tsx src/deploy-cli.ts",
     "verify:schema": "node scripts/verify-schema.mjs",
     "models:probe": "tsx scripts/probe-litellm.ts",
     "check": "tsc --noEmit && for f in hooks/*.js slack/*.js; do node --check \"$f\" || exit 1; done && echo 'check clean'"
