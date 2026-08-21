@@ -14,7 +14,11 @@ command -v "$NODE" >/dev/null 2>&1 || { echo "ERROR: node not found." >&2; exit 
 
 SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/oneloop-verify.XXXXXX")
 trap 'rm -rf "$SANDBOX"' EXIT
-mkdir -p "$SANDBOX/state"
+mkdir -p "$SANDBOX/state" "$SANDBOX/config"
+# The guards read the SHIPPED branch policy, so the sandbox gets the real file:
+# testing against the hooks' built-in defaults would pass happily while the
+# config the fleet actually runs on says something else.
+cp "$ROOT/config/branching.json" "$SANDBOX/config/branching.json" 2>/dev/null || true
 
 PASS=0; FAIL=0
 
@@ -87,12 +91,46 @@ run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_in
 expect_deny "non-devloop write-git denied"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git log --oneline -5"}}'
 expect_allow "read-only git allowed for qa"
+# 5b. Merge policy. Agents may now merge, which makes these the highest-stakes
+#     checks in the suite: every one of them must fail CLOSED. The sandbox has
+#     no GitLab token, so anything that needs to READ the MR or the ticket
+#     labels must deny for that reason rather than proceeding on assumption.
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__merge_merge_request","tool_input":{}}'
-expect_deny "merge_merge_request always denied"
-run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"hassam/x","target_branch":"stage"}}' ONELOOP_SIZE_LABEL=Major
-expect_deny "MR target stage denied for Major ticket"
-run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"hassam/x","target_branch":"stage"}}' ONELOOP_SIZE_LABEL=Minor
-expect_allow "MR target stage allowed for Minor ticket"
+expect_deny "merge with no MR iid denied (nothing to verify against)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__merge_merge_request","tool_input":{"merge_request_iid":7}}'
+expect_deny "merge denied when the MR cannot be read (fails closed)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__merge_merge_request","tool_input":{"merge_request_iid":7,"merge_when_pipeline_succeeds":true}}'
+expect_deny "merge-when-pipeline-succeeds denied outright"
+run git-guard.js codereview '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__merge_merge_request","tool_input":{"merge_request_iid":7}}'
+expect_deny "codereview may not merge"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git merge origin/dev"}}'
+expect_deny "non-devloop local merge denied"
+
+# 5c. MR targets follow config/branching.json (base = dev, size routing off),
+#     and promotion MRs are the ONLY ones allowed to have a protected source.
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"stage"}}' ONELOOP_SIZE_LABEL=Minor
+expect_deny "ticket MR targeting stage denied (base is dev)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"dev"}}' ONELOOP_SIZE_LABEL=Minor
+expect_allow "ticket MR targeting dev allowed"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage"}}'
+expect_allow "promotion MR dev -> stage allowed for devloop"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage","remove_source_branch":true}}'
+expect_deny "promotion MR that would delete the source branch denied"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage"}}'
+expect_deny "non-devloop may not open a promotion MR"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"stage","target_branch":"dev"}}'
+expect_deny "backwards promotion (stage -> dev) is not a configured edge"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin dev"}}'
+expect_deny "push to the base branch denied (protected, merges only)"
+
+# 5d. The label machine is declared in config/labels.json AND in the guard.
+#     Drift between them is invisible at runtime, so check it here.
+if node "$ROOT/scripts/verify-label-machine.mjs" >/dev/null 2>&1; then
+  ok "label machine matches between config/labels.json and label-guard.js"
+else
+  OUT=$(node "$ROOT/scripts/verify-label-machine.mjs" 2>&1); RC=1
+  bad "label machine matches between config/labels.json and label-guard.js"
+fi
 
 # 6. PAUSE freeze: any side-effectful call denied while state/PAUSE exists
 touch "$SANDBOX/state/PAUSE"

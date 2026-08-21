@@ -1,14 +1,25 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * PreToolUse guard: git/MR policy for arbisoft/erp.
+ * PreToolUse guard: git/MR policy.
  *
  * Intercepts: Bash (git commands) and GitLab MCP MR/branch/project tools.
  *
- * Enforces: branch naming hassam/<topic> or oneloop/<ticket>; MR target
- * `stage` for Minor and `dev` for Major tickets; no force-push; no pushes to
- * protected branches; no merging, ever (a human merges); only the devloop
- * role performs write-git at all.
+ * Enforces: branch naming hassam/<topic> or oneloop/<ticket>; the MR target
+ * from config/branching.json; no force-push; no pushes to protected branches;
+ * only the devloop role performs write-git at all; and — since agents were
+ * allowed to merge — a merge policy with teeth:
+ *
+ *   - a TICKET MR may be merged only by the configured actor, only into the
+ *     base branch, and only once the ticket carries the CodeReview approval
+ *     label. That label is re-read from live GitLab here; the guard fails
+ *     CLOSED, so "I believe it was approved" never merges anything.
+ *   - a PROMOTION MR (dev -> stage, stage -> master) may be merged only along
+ *     a configured edge, and only where that edge is marked auto. The
+ *     human-triggered edge is denied with an explanation rather than silently.
+ *   - merge-when-pipeline-succeeds stays denied outright: its gate is checked
+ *     now and the merge happens later, which is precisely the window the
+ *     approval check exists to close.
  */
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -17,7 +28,10 @@ const C = require(path.join(__dirname, '_common.js'));
 C.bailIfNotOneloop();
 
 const BRANCH_RE = /^(hassam|oneloop)\/[A-Za-z0-9][A-Za-z0-9._\-/]*$/;
-const PROTECTED = new Set(['dev', 'stage', 'main', 'master', 'production']);
+const BRANCHING = C.branching();
+// Server-side these are push_access_level=0 on GitLab; this set is the local
+// copy so an agent is told 'no' before it spends a turn discovering it.
+const PROTECTED = new Set([...BRANCHING.protected, 'production']);
 const FORCE_FLAGS = new Set(['-f', '--force', '--force-with-lease',
   '--force-if-includes', '--mirror']);
 // Non-devloop roles get read-only git. Everything else is denied for them.
@@ -117,6 +131,24 @@ async function sizeLabel() {
   return null;
 }
 
+/**
+ * The branch a ticket MR must target. With sizeRouting off (the sandbox
+ * topology) that is simply the base branch and no label lookup is needed —
+ * which also removes a whole class of "cannot resolve the size label" denials
+ * for tickets that legitimately carry neither marker.
+ */
+async function wantedTarget() {
+  if (!BRANCHING.sizeRouting) return { branch: BRANCHING.base, why: 'the configured base branch' };
+  const size = await sizeLabel();
+  const branch = { Minor: 'stage', Major: 'dev' }[size] || null;
+  return { branch, why: branch ? `a '${size}' ticket` : null, size };
+}
+
+/** The configured promotion edge from -> to, or null when that is not one. */
+function promotionEdge(source, target) {
+  return BRANCHING.promotions.find((p) => p.from === source && p.to === target) || null;
+}
+
 function guardBash(command, r, cwd) {
   if (!command.includes('git')) C.allow();
   for (const rawSegment of shellSegments(command)) {
@@ -205,6 +237,132 @@ function guardBash(command, r, cwd) {
   C.allow();
 }
 
+/**
+ * The merge gate. Every branch here either denies or allows explicitly — an
+ * unrecognised shape is a deny, because "I could not classify this merge" is
+ * not a reason to perform it.
+ */
+async function guardMerge(ti, r, tool) {
+  const mrIid = ti.merge_request_iid || ti.mergeRequestIid || ti.iid;
+
+  if (ti.merge_when_pipeline_succeeds || ti.auto_merge) {
+    C.deny('Merge-when-pipeline-succeeds is denied: the approval check happens now ' +
+      'but the merge would happen later, so the ticket could change state in between. ' +
+      'Wait for the pipeline, then merge.', { tool });
+  }
+
+  const verified = await C.mergeRequestResult(mrIid);
+  const mr = verified.mr;
+  if (!mr) {
+    const why = verified.message ? ` (${verified.message})` : '';
+    if (['network', 'timeout', 'server'].includes(verified.kind)) {
+      C.deny('Cannot verify this merge, and the reason is not the merge request: ' +
+        C.unreachableText(verified.kind + why) +
+        ' The guard never merges what it cannot read.', { tool, network: true, kind: verified.kind });
+    }
+    if (verified.kind === 'auth') {
+      C.deny('Cannot verify this merge: the guard\'s read token was rejected by ' +
+        `GitLab${why}. That is a CREDENTIAL problem no retry fixes — stop and report ` +
+        'that GITLAB_READ_TOKEN needs a human.', { tool, kind: verified.kind });
+    }
+    if (verified.kind === 'not_found') {
+      C.deny(`Cannot verify this merge: ${C.GITLAB_PROJECT} has no merge request ` +
+        `!${mrIid}${why}. Re-read the MR iid from the ticket's branch and try once more.`,
+        { tool, kind: verified.kind });
+    }
+    C.deny(`Cannot verify this merge${why}. The guard reads the MR before allowing a ` +
+      'merge and refuses when it cannot. Retry once, then stop and escalate.',
+      { tool, kind: verified.kind });
+  }
+
+  const source = String(mr.source_branch || '');
+  const target = String(mr.target_branch || '');
+
+  if (mr.state && mr.state !== 'opened') {
+    C.deny(`MR !${mrIid} is already '${mr.state}' — there is nothing to merge. ` +
+      'Continue with the next step instead of retrying.', { tool });
+  }
+  if (mr.has_conflicts === true) {
+    C.deny(`MR !${mrIid} (${source} -> ${target}) has merge conflicts. Rebase the ticket ` +
+      'branch and push, or — for a promotion — stop and report it: never resolve a ' +
+      'protected-branch conflict by force.', { tool });
+  }
+
+  // ---- promotion: dev -> stage, stage -> master ---------------------------
+  const edge = promotionEdge(source, target);
+  if (edge) {
+    if (!edge.auto) {
+      C.deny(`The ${source} -> ${target} promotion is human-triggered in ` +
+        'config/branching.json (auto=false). Report that it is ready and stop; do not ' +
+        'merge it yourself.', { tool });
+    }
+    if (r !== edge.actor) {
+      C.deny(`Role '${r}' may not perform the ${source} -> ${target} promotion; that is ` +
+        `the '${edge.actor}' loop's job.`, { tool });
+    }
+    if (ti.should_remove_source_branch === true || mr.force_remove_source_branch === true) {
+      C.deny(`This promotion MR would DELETE '${source}' after merging. '${source}' is a ` +
+        'permanent branch. Set should_remove_source_branch to false and merge again.',
+        { tool });
+    }
+    C.feed('merge_promotion', { source, target, mr: mrIid }, { tool });
+    C.allow();
+  }
+
+  // ---- ticket MR ----------------------------------------------------------
+  if (!BRANCH_RE.test(source)) {
+    C.deny(`MR !${mrIid} merges '${source}' into '${target}', which is neither a ticket ` +
+      `branch nor a configured promotion (${BRANCHING.promotions.map((p) => `${p.from} -> ${p.to}`).join(', ')}). ` +
+      'One Loop does not merge it.', { tool });
+  }
+  if (r !== BRANCHING.ticketMerge.actor) {
+    C.deny(`Role '${r}' may not merge ticket MRs; only '${BRANCHING.ticketMerge.actor}' does. ` +
+      'Reviewers approve by swapping the label; the merge happens on the next devloop run.',
+      { tool });
+  }
+  const want = await wantedTarget();
+  if (want.branch && target !== want.branch) {
+    C.deny(`MR !${mrIid} targets '${target}', but ticket MRs merge into '${want.branch}' ` +
+      `(${want.why}). Retarget the MR rather than merging it here.`, { tool });
+  }
+
+  const need = BRANCHING.ticketMerge.requiresLabel;
+  if (need) {
+    // Prefer the iid encoded in the branch: it names the ticket this MR is
+    // actually for, whereas the session env names the ticket this RUN is for.
+    // They normally match; when they do not, something has gone wrong enough
+    // that merging is the wrong move.
+    const fromBranch = /\/ticket-(\d{1,7})(?:-|$)/.exec(source)?.[1] || null;
+    const fromEnv = String(process.env.ONELOOP_TICKET_IID || '').trim() || null;
+    if (fromBranch && fromEnv && fromBranch !== fromEnv) {
+      C.deny(`MR !${mrIid} belongs to ticket #${fromBranch} but this run is for ` +
+        `#${fromEnv}. Merge only your own ticket's MR.`, { tool });
+    }
+    const iid = fromBranch || fromEnv;
+    const verifiedLabels = await C.issueLabelsResult(iid);
+    if (!verifiedLabels.labels) {
+      const why = verifiedLabels.message ? ` (${verifiedLabels.message})` : '';
+      C.deny(`Cannot verify that ticket #${iid} is approved for merge${why}. The guard ` +
+        'fails closed on an unverifiable merge — the whole point of the approval label ' +
+        'is that it is read from GitLab, not remembered. Stop and report this.',
+        { tool, kind: verifiedLabels.kind });
+    }
+    if (!verifiedLabels.labels.has(need)) {
+      C.deny(`Ticket #${iid} does not carry '${need}', so CodeReview has not approved it. ` +
+        `Current labels: ${JSON.stringify([...verifiedLabels.labels].sort())}. ` +
+        'Merging is denied until the review swap happens.', { tool });
+    }
+  }
+  if (mr.blocking_discussions_resolved === false) {
+    C.deny(`MR !${mrIid} still has unresolved blocking discussions. Address the reviewer's ` +
+      'threads and resolve them before merging — an approval label does not override an ' +
+      'open thread.', { tool });
+  }
+
+  C.feed('merge_ticket', { source, target, mr: mrIid }, { tool });
+  C.allow();
+}
+
 async function main() {
   const data = C.readInput();
   const tool = data.tool_name || '';
@@ -221,9 +379,7 @@ async function main() {
 
   // --------------------- GitLab MCP write tools ----------------------------
   if (tool === 'mcp__gitlab__merge_merge_request') {
-    C.deny('Merging is HUMAN-only in One Loop. Swap the ticket to ' +
-      "'Ready to be Merged (Approved)' and let the supervisor ping the human.",
-      { tool });
+    await guardMerge(ti, r, tool);              // always exits
   }
 
   if (['mcp__gitlab__protect_branch', 'mcp__gitlab__unprotect_branch',
@@ -259,23 +415,40 @@ async function main() {
     const src = String(ti.source_branch || '');
     const tgt = String(ti.target_branch || '');
     if (String(ti.state_event || '') === 'merge' || ti.merge_when_pipeline_succeeds) {
-      C.deny('Merging (including merge-when-pipeline-succeeds) is HUMAN-only.',
-        { tool });
+      C.deny('Merging through update_merge_request is denied — use merge_merge_request, ' +
+        'which is where the approval gate is checked.', { tool });
     }
+
+    // A promotion MR (dev -> stage, stage -> master) has a protected branch as
+    // its SOURCE, which the ticket-branch naming rule would otherwise reject.
+    const edge = src && tgt ? promotionEdge(src, tgt) : null;
+    if (edge) {
+      if (r !== edge.actor) {
+        C.deny(`Role '${r}' may not open the ${src} -> ${tgt} promotion MR; that is the ` +
+          `'${edge.actor}' loop's job.`, { tool });
+      }
+      if (ti.remove_source_branch === true || ti.should_remove_source_branch === true) {
+        C.deny(`This promotion MR asks GitLab to delete '${src}' after merging. '${src}' is ` +
+          'a permanent branch — set remove_source_branch to false.', { tool });
+      }
+      C.feed('mr_event', { action: tool.split('__').pop(), source: src, target: tgt, promotion: true }, { tool });
+      C.allow();
+    }
+
     if (src && !BRANCH_RE.test(src)) {
-      C.deny(`MR source branch '${src}' violates naming policy.`, { tool });
+      C.deny(`MR source branch '${src}' violates naming policy (hassam/<topic> or ` +
+        `oneloop/<ticket-iid>-<slug>), and is not a configured promotion ` +
+        `(${BRANCHING.promotions.map((p) => `${p.from} -> ${p.to}`).join(', ')}).`, { tool });
     }
     if (tgt) {
-      const size = await sizeLabel();
-      const want = { Minor: 'stage', Major: 'dev' }[size] || null;
-      if (want === null) {
+      const want = await wantedTarget();
+      if (want.branch === null) {
         C.deny("Cannot resolve the ticket's size label. Ensure the ticket has " +
           "exactly one of 'Minor'/'Major' (or the runner exports " +
           'ONELOOP_SIZE_LABEL) before opening the MR.', { tool });
       }
-      if (tgt !== want) {
-        C.deny(`MR target must be '${want}' for a '${size}' ticket ` +
-          `(Minor->stage, Major->dev); got '${tgt}'.`, { tool });
+      if (tgt !== want.branch) {
+        C.deny(`MR target must be '${want.branch}' (${want.why}); got '${tgt}'.`, { tool });
       }
     }
     C.feed('mr_event',

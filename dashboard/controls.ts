@@ -408,9 +408,20 @@ function assertLoop(v: unknown): LoopName {
   return s as LoopName;
 }
 
+/** Most recent recorded deploy, or null. Rendered next to the deploy button. */
+function lastDeployRow(): { at: string; ref: string; ticket: number | null; actor: string | null } | null {
+  try {
+    return (db.prepare('SELECT at, ref, ticket, actor FROM deploys ORDER BY at DESC, id DESC LIMIT 1')
+      .get() as { at: string; ref: string; ticket: number | null; actor: string | null } | undefined) ?? null;
+  } catch {
+    return null;                                   // table not created yet
+  }
+}
+
 /** Current control-plane state, for the UI's always-visible status pills. */
 export function controlState(avail: ControlAvailability) {
   return {
+    last_deploy: lastDeployRow(),
     paused: exists(PAUSE_FILE),
     paused_since: fileSince(PAUSE_FILE),
     dry_run: exists(DRYRUN_FILE),
@@ -754,6 +765,36 @@ export function dispatchControl(action: string, p: Params): ControlResult {
         ok: true, action,
         message: 'DRY RUN OFF — the fleet is LIVE. Label swaps, comments, branches, '
           + 'pushes and MRs now reach gitlab.arbisoft.com.',
+      };
+    }
+
+    // The other half of Slack's `deployed`. QA is held until a HUMAN says the
+    // shadow branch is actually up, and the person doing that is often looking
+    // at this page rather than at Slack — with the Slack allowlist unconfigured,
+    // this is the only way to open the gate at all.
+    case 'deployed': {
+      const ref = String(p.ref ?? 'stage').trim();
+      if (!/^[A-Za-z0-9._\-/]{1,60}$/.test(ref)) throw new ControlError(`bad ref '${ref}'`);
+      const ticket = p.ticket === undefined || p.ticket === null || p.ticket === ''
+        ? null : Number(p.ticket);
+      if (ticket !== null && (!Number.isInteger(ticket) || ticket <= 0)) {
+        throw new ControlError('ticket must be a positive integer');
+      }
+      try {
+        db.exec(`CREATE TABLE IF NOT EXISTS deploys (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          ref TEXT NOT NULL, ticket INTEGER, actor TEXT, source TEXT)`);
+        db.prepare('INSERT INTO deploys (ref, ticket, actor, source) VALUES (?, ?, ?, ?)')
+          .run(ref, ticket, 'dashboard', 'dashboard');
+      } catch (e) {
+        throw new ControlError(`failed to record the deploy: ${String(e)}`, 500);
+      }
+      logControl('deployed', { ref, ticket }, ticket);
+      return {
+        ok: true, action,
+        message: `Recorded: '${ref}' is deployed${ticket ? ` for #${ticket}` : ''}. QA's deploy gate `
+          + 'is now open for tickets that landed before this moment.',
       };
     }
 

@@ -5,3 +5,7 @@ logs/
 *.log
 .DS_Store
 one-loop-worktrees/
+
+# Design mockups the designer loop produces per ticket — local working output,
+# not source. Regenerated on demand; keeps the repo from filling with PNGs.
+artifacts/

@@ -20,8 +20,9 @@
   "_comment_require_mention": "true -> only messages that start with @one-loop-monitor are considered. false -> a bare 'status' from an allowlisted human in a One Loop channel also counts (these channels are the control surface, not general chat).",
   "require_mention": false,
 
-  "_comment_verbs": "token -> action. The action set is closed: run | status | pause | resume | help. 'scan' is an alias of 'run' (a run of a loop IS its scan plus fan-out). Only the FIRST token is read as a verb.",
+  "_comment_verbs": "token -> action. The action set is closed: run | status | pause | resume | help | deployed. 'scan' is an alias of 'run' (a run of a loop IS its scan plus fan-out). 'deployed' is the human confirming a shadow branch is actually up — it is the ONLY thing that opens the QA deploy gate, and it deliberately has NO aliases: 'deploy' is an intention ('I'm about to') while 'deployed' is a fact, and acting on the intention is exactly how QA ends up testing the previous build and passing it. Only the FIRST token is read as a verb.",
   "verbs": {
+    "deployed": "deployed",
     "run": "run",
     "start": "run",
     "wake": "run",
@@ -58,11 +59,20 @@
     "fleet": "*"
   },
 
+  "_comment_refs": "alias -> shadow branch, for `deployed`. Closed set, exactly like loops: an unrecognised token voids the whole message rather than being guessed at.",
+  "refs": {
+    "stage": "stage",
+    "staging": "stage",
+    "master": "master",
+    "main": "master",
+    "dev": "dev"
+  },
+
   "_comment_filler": "Ignorable connective tokens. Deliberately short: any token that is not a verb, a loop alias, a ticket number, or listed here makes the whole message a non-command. 'and'/'then' are NOT filler — chained-looking text must never half-execute.",
   "filler": ["on", "the", "for", "please", "pls", "loop", "agent", "ticket", "issue", "now", "to"],
 
   "_comment_actions_enabled": "Remove an action here to disable it fleet-wide without touching code.",
-  "actions_enabled": ["run", "status", "pause", "resume", "help"],
+  "actions_enabled": ["run", "status", "pause", "resume", "help", "deployed"],
 
   "_comment_handoff": "Agent -> agent wakeups. NOT prose parsing: src/lib/feed.ts writes a fixed marker '[[oneloop:handoff v1 from=<loop> to=<loop> iid=<n>]]' into its own Slack message, and the listener accepts it ONLY from a message authored by one of our own persona bots (auth.test-resolved user_id/bot_id) AND only when routes allows from -> to. Anything else is ignored.",
   "handoff": {

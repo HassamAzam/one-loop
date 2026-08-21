@@ -66,7 +66,101 @@ export type LoopName =
 export const BRANCH_PREFIX = envOr('ONELOOP_BRANCH_PREFIX', 'oneloop');
 
 export const GITLAB_HOST = envOr('GITLAB_API_URL', 'https://gitlab.arbisoft.com/api/v4');
-export const GITLAB_PROJECT = envOr('GITLAB_PROJECT', 'arbisoft/erp');
+export const GITLAB_PROJECT = envOr('GITLAB_PROJECT', 'arbisoft/workstreamai');
+
+// ------------------------------------------------------------ branch topology
+
+/**
+ * config/branching.json, typed. See that file for the reasoning; the short
+ * version is that this repo's merge topology is now DATA, because it changed
+ * once (erp: Minor->stage / Major->dev, human merges) and will change again
+ * (sandbox: everything->dev, agents merge, dev->stage->master), and the rule
+ * has to be identical in five places: the loop prompts, the worktree base, the
+ * MR-target guard, the merge guard, and the docs.
+ */
+export interface Promotion { from: string; to: string; actor: string; auto: boolean }
+export interface BranchingConfig {
+  base: string;
+  sizeRouting: boolean;
+  protectedBranches: string[];
+  promotions: Promotion[];
+  ticketMerge: { actor: string; requiresLabel: string | null };
+  deployGate: { enabled: boolean; ref: string };
+}
+
+const BRANCHING_DEFAULTS: BranchingConfig = {
+  base: 'dev',
+  sizeRouting: false,
+  protectedBranches: ['dev', 'stage', 'master', 'main'],
+  promotions: [
+    { from: 'dev', to: 'stage', actor: 'devloop', auto: true },
+    { from: 'stage', to: 'master', actor: 'devloop', auto: false },
+  ],
+  ticketMerge: { actor: 'devloop', requiresLabel: 'Ready to be Merged (Approved)' },
+  deployGate: { enabled: true, ref: 'stage' },
+};
+
+let branchingCache: BranchingConfig | null = null;
+
+export function branchingConfig(): BranchingConfig {
+  if (branchingCache) return branchingCache;
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = JSON.parse(readFileSync(resolve(ROOT, 'config/branching.json'), 'utf8')) as Record<string, unknown>;
+  } catch { /* missing or hand-edited into invalid JSON — run on defaults */ }
+
+  const strList = (v: unknown, d: string[]): string[] =>
+    (Array.isArray(v) && v.every((x) => typeof x === 'string') && v.length ? v as string[] : d);
+  const promos = Array.isArray(raw.promotions)
+    ? (raw.promotions as unknown[])
+        .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object')
+        .filter((p) => typeof p.from === 'string' && typeof p.to === 'string')
+        .map((p) => ({
+          from: String(p.from), to: String(p.to),
+          actor: typeof p.actor === 'string' ? p.actor : 'devloop',
+          auto: p.auto !== false,
+        }))
+    : BRANCHING_DEFAULTS.promotions;
+
+  const tm = (raw.ticketMerge ?? {}) as Record<string, unknown>;
+  const dg = (raw.deployGate ?? {}) as Record<string, unknown>;
+
+  const cfg: BranchingConfig = {
+    base: envOr('ONELOOP_BASE_BRANCH', typeof raw.base === 'string' && raw.base ? raw.base : BRANCHING_DEFAULTS.base),
+    sizeRouting: raw.sizeRouting === true,
+    protectedBranches: strList(raw.protected, BRANCHING_DEFAULTS.protectedBranches),
+    promotions: promos.length ? promos : BRANCHING_DEFAULTS.promotions,
+    ticketMerge: {
+      actor: typeof tm.actor === 'string' ? tm.actor : BRANCHING_DEFAULTS.ticketMerge.actor,
+      requiresLabel: typeof tm.requiresLabel === 'string' && tm.requiresLabel
+        ? tm.requiresLabel : null,
+    },
+    deployGate: {
+      // Env wins so a run can be unblocked without editing tracked config.
+      enabled: envOr('ONELOOP_QA_DEPLOY_GATE', '') === '0' ? false : dg.enabled !== false,
+      ref: typeof dg.ref === 'string' && dg.ref ? dg.ref : BRANCHING_DEFAULTS.deployGate.ref,
+    },
+  };
+  branchingCache = cfg;
+  return cfg;
+}
+
+/** Branch every ticket branch is cut from, and every ticket MR targets. */
+export const BASE_BRANCH = branchingConfig().base;
+
+/** Human-readable promotion chain, e.g. "dev -> stage -> master". */
+export function promotionChain(): string {
+  const p = branchingConfig().promotions;
+  return p.length ? [p[0].from, ...p.map((x) => x.to)].join(' -> ') : branchingConfig().base;
+}
+
+/**
+ * URL of the deployed shadow-stage environment QA tests against. Deliberately
+ * has no default: guessing one would have QA confidently testing the wrong app
+ * and reporting green. Unset -> the QA prompt says so and the loop reports
+ * BLOCKED instead of inventing a target.
+ */
+export const STAGE_URL = envOr('ONELOOP_STAGE_URL', '');
 
 /**
  * COMPLETE session env — the TS SDK env option replaces, never merges.

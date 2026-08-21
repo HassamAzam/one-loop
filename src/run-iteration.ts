@@ -15,9 +15,10 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { feedPickup, feedStart, feedDone, feedFromResult } from './lib/feed.js';
+import { feedPickup, feedStart, feedDone, feedDeployNeeded, feedFromResult } from './lib/feed.js';
 import {
-  BASE_ENV, READONLY_DISALLOWED, ROOT, claudeExecutablePath, mcpServersFor, resolveModel, type LoopName,
+  BASE_BRANCH, BASE_ENV, GITLAB_PROJECT, READONLY_DISALLOWED, ROOT,
+  branchingConfig, claudeExecutablePath, mcpServersFor, resolveModel, type LoopName,
 } from './config.js';
 import {
   db, logEvent, openGate, cacheTicket, sessionStart, sessionEnd,
@@ -227,7 +228,7 @@ export async function runSession(o: SessionOpts): Promise<SessionResult> {
 
 function scanSystem(loop: LoopSpec): string {
   return `You are the read-only trigger scanner for the '${loop.name}' loop of One Loop
-(project arbisoft/erp on gitlab.arbisoft.com). You have no mutation tools. Inspect GitLab
+(project ${GITLAB_PROJECT} on gitlab.arbisoft.com). You have no mutation tools. Inspect GitLab
 with the read tools available, then reply with ONLY the JSON array of work items your
 instructions define. No prose, no markdown fences.`;
 }
@@ -329,6 +330,14 @@ function handleGateMarkers(loop: LoopName, iid: number, result: string): void {
     openGate('merge', iid);
     logEvent({ loop, ticket: iid, event: 'gate_opened', detail: 'merge' });
   }
+  // The promotion landed and a human now has to deploy the shadow branch. This
+  // event is also the clock the QA deploy gate compares against, so it is
+  // written here — from the worker's own report — rather than inferred later.
+  if (loop === 'devloop' && /DEPLOY_REQUESTED:/.test(result)) {
+    const ref = /DEPLOY_REQUESTED:\s*([A-Za-z0-9._\-/]{1,60})/.exec(result)?.[1] ?? 'stage';
+    openGate('deploy', iid);
+    logEvent({ loop, ticket: iid, event: 'deploy_requested', detail: JSON.stringify({ ref }) });
+  }
   if (loop === 'qa' && /MAINTENANCE_BLOCK/.test(result)) {
     logEvent({ loop, ticket: iid, event: 'maintenance_block', detail: String(iid) });
   }
@@ -344,7 +353,10 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
 
   let cwd: string | undefined;
   if (loop.name === 'devloop') {
-    // Size marker decides the base branch: Minor -> stage, Major -> dev.
+    // The size marker is still read (reviewers use it, and the guard can fall
+    // back to it) but it no longer picks the base branch: config/branching.json
+    // does. In this repo everything is cut from and merged into `dev`, then
+    // promoted dev -> stage -> master.
     let labels: string[] = [];
     let title = item.title;
     try {
@@ -355,7 +367,9 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
       logEvent({ loop: loop.name, ticket: item.iid, event: 'issue_fetch_failed', detail: String(e) });
     }
     ctx.sizeLabel = labels.includes('Major') ? 'Major' : labels.includes('Minor') ? 'Minor' : undefined;
-    ctx.baseBranch = ctx.sizeLabel === 'Major' ? 'dev' : 'stage';
+    ctx.baseBranch = branchingConfig().sizeRouting
+      ? (ctx.sizeLabel === 'Major' ? 'dev' : 'stage')
+      : BASE_BRANCH;
     const lease = leaseWorktree(item.iid, slugify(title), ctx.baseBranch);
     ctx.worktree = lease.dir;
     ctx.port = lease.port;
@@ -391,6 +405,12 @@ export async function runWorker(loop: LoopSpec, item: WorkItem): Promise<void> {
 
   handleGateMarkers(loop.name, item.iid, result);
   await feedDone(loop.name, item.iid, result);
+  // Ask a human to deploy. Posted separately from feedDone because it is the
+  // one message in the feed that someone has to ACT on, and it must not be
+  // one line inside a run summary nobody reads to the end.
+  if (loop.name === 'devloop' && /DEPLOY_REQUESTED:/.test(result)) {
+    await feedDeployNeeded(item.iid, result);
+  }
   // BLOCKED: / HANDOFF: markers from the worker's own final message (contract in
   // src/loops/common.ts). A handoff is only ever an ACCELERATOR — it queues a
   // trigger the supervisor may refuse, and the receiving loop's next scan would

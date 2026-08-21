@@ -173,9 +173,10 @@ CREATE TABLE IF NOT EXISTS trigger_queue (         -- Slack intake (slack/listen
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   source     TEXT NOT NULL,          -- slack_command | slack_handoff | local_handoff
   dedupe_key TEXT NOT NULL UNIQUE,   -- 'slack:<channel>:<ts>' — the replay guard
-  action     TEXT NOT NULL,          -- run | status | pause | resume
+  action     TEXT NOT NULL,          -- run | status | pause | resume | deployed
   loop       TEXT,                   -- canonical loop name, '*' for the fleet, or NULL
   ticket     INTEGER,
+  ref        TEXT,                   -- branch a 'deployed' command names (stage|master)
   actor      TEXT,                   -- Slack user id (human) or originating loop name
   channel    TEXT,                   -- where it came from, so the ack lands in the right place
   ts         TEXT,                   -- message ts, used as the ack's thread_ts
@@ -191,6 +192,16 @@ CREATE TABLE IF NOT EXISTS slack_cursors (         -- poll high-water marks (sla
   last_ts    TEXT NOT NULL,          -- newest message ts already processed
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS deploys (               -- human "I deployed it" record (src/lib/deploys.ts)
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ref    TEXT NOT NULL,              -- shadow branch that went out: stage | master
+  ticket INTEGER,                    -- NULL = whole-branch deploy (the normal case)
+  actor  TEXT,                       -- Slack user id, or 'dashboard'
+  source TEXT                        -- slack | dashboard | cli
+);
+CREATE INDEX IF NOT EXISTS idx_deploys_ref_at ON deploys(ref, at);
 `);
 
 /** Parse a DB timestamp to epoch ms. SQLite's datetime('now') emits naive

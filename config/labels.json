@@ -1,5 +1,5 @@
 {
-  "_comment": "The GitLab label state machine for arbisoft/erp. 'closedSet' is every label agents may ever touch. 'machineSwapSet' is the 7-label swap machine (ids 418-424). 'Design' is the designer-path trigger tag (candidate id 362, UNCONFIRMED) and 'Need discussion/confirmation' is the PM clarification tag — both are inside the closed set but OUTSIDE the swap machine; agent swaps of 'Design' stay denied until a fresh ruling (allowDesignSwap=false). Markers (Minor/Major/AI/No QA) persist forever and are never removed by any agent; 'AI' (id 1294) is mandatory on bot-owned tickets. 'transitions' lists every machine-legal swap keyed by name with the role allowed to perform it; the two humanOnly swaps appear in no role's list by design.",
+  "_comment": "The GitLab label state machine for the sandbox project arbisoft/workstreamai (was arbisoft/erp). 'closedSet' is every label agents may ever touch. 'machineSwapSet' is the 7-label swap machine (ids 418-424). 'Design' is the designer-path trigger tag (candidate id 362, UNCONFIRMED) and 'Need discussion/confirmation' is the PM clarification tag — both are inside the closed set but OUTSIDE the swap machine; agent swaps of 'Design' stay denied until a fresh ruling (allowDesignSwap=false). Markers (Minor/Major/AI/No QA) persist forever and are never removed by any agent; 'AI' (id 1294) is mandatory on bot-owned tickets. 'transitions' lists every machine-legal swap keyed by name with the role allowed to perform it; the two humanOnly swaps appear in no role's list by design.",
   "closedSet": [
     "Need discussion/confirmation",
     "Design",
@@ -30,14 +30,16 @@
     "dev_to_review": { "role": "devloop", "remove": ["In Progress"], "add": ["In Review"] },
     "dev_release": { "role": "devloop", "remove": ["In Progress"], "add": ["Selected For Development"] },
     "review_approved": { "role": "codereview", "remove": ["In Review"], "add": ["Ready to be Merged (Approved)"] },
+    "dev_merged": { "role": "devloop", "remove": ["Ready to be Merged (Approved)"], "add": ["In QA"], "_why": "the MR is merged into the base and promoted; the ticket is queued for QA and a human is being asked to deploy. This swap was human-only until agents were allowed to merge." },
     "qa_pass": { "role": "qa", "remove": ["In QA"], "add": ["Ready For Deployment"] },
+    "qa_pass_clear": { "role": "qa", "remove": ["In QA", "QA Issues"], "add": ["Ready For Deployment"], "_why": "a ticket that failed QA earlier and now passes: clear the QA Issues marker in the same swap, or the board keeps reporting a problem that is fixed." },
     "qa_fail": { "role": "qa", "remove": ["In QA"], "add": ["QA Issues", "Selected For Development"] },
     "automation_reopen": { "role": "automation", "remove": [], "add": ["QA Issues", "Selected For Development"] },
     "automation_reopen_rfd": { "role": "automation", "remove": ["Ready For Deployment"], "add": ["QA Issues", "Selected For Development"] },
     "design_to_dev": { "role": "designer", "remove": ["Design"], "add": ["Selected For Development"], "_gated": "denied while allowDesignSwap=false — designer pings the human reviewer instead" }
   },
   "humanOnly": [
-    { "remove": ["Ready to be Merged (Approved)"], "add": ["In QA"], "_why": "human merges the MR, then swaps" },
-    { "remove": ["QA Issues"], "add": ["In QA"], "_why": "human deploys dev->stage, then swaps to trigger re-test" }
+    { "remove": ["QA Issues"], "add": ["In QA"], "_why": "a human putting a ticket back into QA by hand, without a fix cycle" },
+    { "remove": ["Ready For Deployment"], "add": [], "_why": "release to production is a human act; no agent clears this state" }
   ]
 }

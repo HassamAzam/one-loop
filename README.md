@@ -1,6 +1,6 @@
 # One Loop
 
-One Loop is an AI-agent sprint automation system for the `arbisoft/erp` GitLab project: seven Claude agent loops (PM, designer, dev, code review, QA, automation, orchestrator) pick up tickets, move them through a closed label state machine, and stop at human gates for every irreversible decision. A single local supervisor schedules fresh, quota-capped Agent SDK sessions (token ceilings against the Max subscription's shared usage windows, not dollars); user-level Claude Code hooks enforce label/git/write policy inside every session; a local dashboard and a Slack layer give humans live visibility and approve/reject buttons. Durable state lives in GitLab (labels, branches, MRs) — everything local is a cache that can be wiped and rebuilt.
+One Loop is an AI-agent sprint automation system for the `arbisoft/workstreamai` GitLab project (a sandbox clone of `arbisoft/erp`): seven Claude agent loops (PM, designer, dev, code review, QA, automation, orchestrator) pick up tickets, move them through a closed label state machine, merge and promote the work, and stop at human gates for every irreversible decision. A single local supervisor schedules fresh, quota-capped Agent SDK sessions (token ceilings against the Max subscription's shared usage windows, not dollars); user-level Claude Code hooks enforce label/git/write policy inside every session; a local dashboard and a Slack layer give humans live visibility and approve/reject buttons. Durable state lives in GitLab (labels, branches, MRs) — everything local is a cache that can be wiped and rebuilt.
 
 ## Architecture
 
@@ -48,6 +48,45 @@ npm run up                               # one command — every agent mobilized
 - **Kill switches:** `touch state/PAUSE` freezes every loop (side-effectful tools are denied in already-running sessions too); `touch state/DRAIN-<loop>` (e.g. `DRAIN-devloop`) stops one loop picking up new work; delete the file to resume. `state/PAUSE-QUOTA` is the *machine's* park after a subscription usage limit — it is written and cleared automatically at the window reset, and is a separate file precisely so nothing ever silently lifts a pause you set.
 - **Hooks:** role-gated on `ONELOOP_ROLE` — your own interactive Claude Code sessions are untouched. Remove with `bash scripts/uninstall-hooks.sh`. Offline test suite: `bash scripts/verify-hooks.sh`.
 - **Verify the tree:** `npm run check` (tsc + node --check on every hook/slack script), `npm run verify:schema` (every module that opens `state/oneloop.db` agrees about the schema).
+
+## The pipeline, and where it stops
+
+```
+ ticket (Selected For Development + AI)
+   └─ devloop     claim → plan → implement → local tests → demo → MR → In Review
+   └─ codereview  threads on the MR; unresolved threads send it back to devloop
+        ↕          devloop fixes, replies, resolves; reviewer looks again
+   └─ codereview  approves → Ready to be Merged (Approved)
+   └─ devloop     merges the MR into `dev`, then promotes `dev → stage`,
+                  swaps the ticket to In QA, and asks for a deploy
+   ── HUMAN ───── deploys the shadow stage branch, replies `deployed` in Slack
+                  (or presses "Mark deployed" on the dashboard)
+   └─ qa          tests the deployed build → Ready For Deployment,
+                  or QA Issues + Selected For Development (back to devloop)
+```
+
+**Branches** (`config/branching.json`). The sandbox carries three shadow branches — `dev`,
+`stage`, `master` — cut as a chain from the real `arbisoft/erp` branches of the same names, so
+`dev → stage → master` merges behave as they do in the real repo. All three are protected on
+GitLab with **push access set to no one**: nothing, human or bot, can push to them, and code
+moves only through merge requests. Ticket branches (`oneloop/ticket-<iid>-<slug>`) are cut from
+`dev` and target `dev`; the old Minor→stage / Major→dev size routing is off (`sizeRouting: false`).
+
+**Merging is the fleet's** — with two locks. `hooks/git-guard.js` re-reads the ticket's labels
+from live GitLab and denies the merge unless CodeReview has already applied the approval label,
+and it denies any merge along an edge that is not in `promotions`. It fails closed: a merge it
+cannot verify does not happen. `stage → master` is configured `auto: false`, so the release stays
+human-triggered while the pipeline runs only as far as QA.
+
+**Deploying is yours.** `In QA` means merged and promoted, not live — so QA is held by a deploy
+gate (`src/lib/deploys.ts`) until a human records the deploy. Nothing an agent does can open it.
+Say `deployed` (optionally `deployed master`, or `deployed 12` for one ticket) in a One Loop
+channel, or use the dashboard button. Without that, QA tickets sit and the supervisor logs
+`qa_waiting_deploy` once an hour rather than testing yesterday's build and passing it.
+
+**Parked loops.** `config/loops.json` lists what the supervisor schedules; `automation` is
+currently out (it belongs after QA). Its module, prompts and hook role are untouched — add the
+name back to re-enable it.
 
 ## Surviving a VPN drop
 
@@ -122,8 +161,9 @@ Verify by hand with `/status` in an interactive session: a *Login method* row me
 | `run qa` / `start qa` / `wake qa` / `kick qa` / `scan qa` | Run one loop's normal iteration now |
 | `run qa on 8608` | Run one known ticket through a loop, skipping the scan |
 | `run all` / `run everything` / `run fleet` | Wake every worker loop |
-| `status` / `state` | Fleet status: mode, per-loop last run, in-flight work, queued triggers |
+| `status` / `state` | Fleet status: mode, per-loop last run, in-flight work, queued triggers, last deploy |
 | `status devloop` | One loop |
+| `deployed` / `deployed master` / `deployed 12` | Record that you deployed a shadow branch — **this is what releases QA** |
 | `pause` / `stop` / `halt` | Write `state/PAUSE` — the human kill switch |
 | `resume` / `unpause` / `continue` | Clear it |
 | `help` / `commands` | The list |
@@ -136,7 +176,9 @@ Loop aliases: `dev`→devloop, `design`→designer, `review`/`cr`→codereview, 
 
 **Degradation.** Socket Mode needs `SLACK_APP_TOKEN_MONITOR` (an `xapp-` token). Until that is set the listener falls back to polling `conversations.history`, and switches to Socket Mode automatically once a real token appears — the placeholder in `.env.example` is explicitly rejected rather than sent into a doomed reconnect loop. Cursors baseline at "now" on first sight, so a cold start never replays backlog. Every path no-ops without tokens, channels, or network.
 
-> **Currently inert:** `config/humans.json` is still all `U_*_FILL_IN`, so the allowlist is empty and **every command is refused** — fail-closed by design, logged once as `trigger_no_allowlist`. Filling in real Slack ids is the only step needed to make triggers live.
+`deployed` has no aliases on purpose. "deploy" is an intention and "deployed" is a fact, and acting on the intention is exactly how QA ends up testing the previous build and passing it.
+
+> **Allowlist:** built from every real Slack id in `config/humans.json` — currently Hassam (owner/merge/deploy) and Nouman (design review). Anyone listed there can issue any command in a One Loop channel, so keep the file to people who should be able to drive the fleet. Placeholders (`U_*_FILL_IN`) are ignored for commands but still fall back to `owner` for mentions.
 
 Test the grammar without Slack: `npx tsx slack/listener.ts --parse "run qa on 8608"`, `--queue`, `--once`.
 

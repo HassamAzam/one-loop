@@ -97,9 +97,10 @@ CREATE TABLE IF NOT EXISTS trigger_queue (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   source     TEXT NOT NULL,          -- slack_command | slack_handoff | local_handoff
   dedupe_key TEXT NOT NULL UNIQUE,   -- 'slack:<channel>:<ts>' — the replay guard
-  action     TEXT NOT NULL,          -- run | status | pause | resume
+  action     TEXT NOT NULL,          -- run | status | pause | resume | deployed
   loop       TEXT,                   -- canonical loop name, '*' for the fleet, or NULL
   ticket     INTEGER,
+  ref        TEXT,                   -- branch a 'deployed' command names (stage|master)
   actor      TEXT,                   -- Slack user id (human) or originating loop name
   channel    TEXT,                   -- where it came from, so the ack lands in the right place
   ts         TEXT,                   -- message ts, used as the ack's thread_ts
@@ -117,6 +118,15 @@ CREATE TABLE IF NOT EXISTS slack_cursors (
 );
 `);
 
+// `ref` was added when the 'deployed' command arrived. CREATE ... IF NOT EXISTS
+// does nothing to a table that already exists, so an installation older than
+// that column needs this one-line migration — otherwise every enqueue throws
+// "no column named ref" and Slack intake goes silently dead.
+try {
+  const cols = db.prepare('PRAGMA table_info(trigger_queue)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'ref')) db.exec('ALTER TABLE trigger_queue ADD COLUMN ref TEXT');
+} catch { /* fresh DB, or a concurrent writer already did it */ }
+
 // -------------------------------------------------------------------- config
 
 export interface TriggerConfig {
@@ -131,6 +141,8 @@ export interface TriggerConfig {
   require_mention: boolean;
   verbs: Record<string, string>;
   loops: Record<string, string>;
+  /** token -> branch name, for the `deployed` command. Closed set, like loops. */
+  refs: Record<string, string>;
   filler: string[];
   actions_enabled: string[];
   handoff: { enabled: boolean; routes: Record<string, string[]> };
@@ -146,10 +158,14 @@ const DEFAULTS: TriggerConfig = {
   max_text_len: 200,
   max_commands_per_actor_per_hour: 30,
   require_mention: false,
-  verbs: { run: 'run', status: 'status', pause: 'pause', resume: 'resume', help: 'help' },
+  verbs: {
+    run: 'run', status: 'status', pause: 'pause', resume: 'resume', help: 'help',
+    deployed: 'deployed',
+  },
   loops: {},
+  refs: { stage: 'stage', master: 'master' },
   filler: ['on', 'the', 'for', 'please', 'to'],
-  actions_enabled: ['run', 'status', 'pause', 'resume', 'help'],
+  actions_enabled: ['run', 'status', 'pause', 'resume', 'help', 'deployed'],
   handoff: { enabled: true, routes: {} },
 };
 
@@ -188,12 +204,17 @@ export function isUserId(v: string): boolean {
 
 // ------------------------------------------------------------------ grammar
 
-export type TriggerAction = 'run' | 'status' | 'pause' | 'resume' | 'help';
+export type TriggerAction = 'run' | 'status' | 'pause' | 'resume' | 'help' | 'deployed';
+
+/** Every action the parser may produce. Extending the type alone is not enough. */
+const ACTIONS: TriggerAction[] = ['run', 'status', 'pause', 'resume', 'help', 'deployed'];
 
 export interface ParsedCommand {
   action: TriggerAction;
   loop: string | null;       // canonical loop name, '*', or null
   ticket: number | null;
+  /** Branch named by a 'deployed' command. Never free text — a key of cfg.refs. */
+  ref: string | null;
   mentioned: boolean;
 }
 
@@ -239,17 +260,23 @@ export function parseCommand(raw: string, cfg: TriggerConfig, botUserId?: string
 
   // 3. First token must be a verb, else this is ordinary chat.
   const action = cfg.verbs[tokens[0]] as TriggerAction | undefined;
-  if (!action || !['run', 'status', 'pause', 'resume', 'help'].includes(action)) {
+  if (!action || !ACTIONS.includes(action)) {
     return mentioned ? { kind: 'unknown', mentioned } : { kind: 'ignore' };
   }
   if (!cfg.actions_enabled.includes(action)) return { kind: 'unknown', mentioned };
 
-  // 4. Every remaining token must be consumed by loop | ticket | filler.
+  // 4. Every remaining token must be consumed by loop | ticket | ref | filler.
   let loop: string | null = null;
   let ticket: number | null = null;
+  let ref: string | null = null;
   for (const tok of tokens.slice(1)) {
     if (cfg.filler.includes(tok)) continue;
-    const canonical = cfg.loops[tok];
+    // Branch names win for `deployed`, loop names for everything else: 'dev'
+    // is both a loop alias and a branch, and reading it as the loop would make
+    // `deployed dev` an unrecognised command rather than the obvious thing.
+    const branch = action === 'deployed' ? cfg.refs?.[tok] : undefined;
+    if (branch && ref === null) { ref = branch; continue; }
+    const canonical = action === 'deployed' ? undefined : cfg.loops[tok];
     if (canonical && loop === null) { loop = canonical; continue; }
     const num = /^#?(\d{1,7})$/.exec(tok);
     if (num && ticket === null) {
@@ -261,13 +288,17 @@ export function parseCommand(raw: string, cfg: TriggerConfig, botUserId?: string
 
   // 5. Per-action shape.
   if (action === 'run' && !loop) return { kind: 'unknown', mentioned };
-  if ((action === 'pause' || action === 'resume' || action === 'help') && (loop || ticket)) {
+  if ((action === 'pause' || action === 'resume' || action === 'help') && (loop || ticket || ref)) {
     return { kind: 'unknown', mentioned };
   }
   if (action === 'status' && ticket) return { kind: 'unknown', mentioned };
   if (action === 'run' && loop === '*' && ticket) return { kind: 'unknown', mentioned };
+  // `deployed` reports a fact about a BRANCH: a loop name in it means the
+  // sentence was something else ("deployed dev loop"?) and is not acted on.
+  if (action === 'deployed' && loop) return { kind: 'unknown', mentioned };
+  if (action !== 'deployed' && ref) return { kind: 'unknown', mentioned };
 
-  return { kind: 'command', cmd: { action, loop, ticket, mentioned } };
+  return { kind: 'command', cmd: { action, loop, ticket, ref, mentioned } };
 }
 
 export function helpText(cfg = triggerConfig()): string {
@@ -277,6 +308,8 @@ export function helpText(cfg = triggerConfig()): string {
     '• `run <loop>` — wake a loop now (`run devloop`)',
     '• `run <loop> on <ticket>` — put one ticket through a loop (`run qa on 8608`)',
     '• `status` — heartbeats, in-flight work, pause/quota state',
+    '• `deployed` — you put the shadow stage branch up; this is what releases QA ' +
+      '(`deployed master`, `deployed 12` for one ticket)',
     '• `pause` / `resume` — the human kill switch (state/PAUSE)',
     `loops: ${loops}`,
     'Anything else in these channels is treated as conversation, not instructions.',
@@ -291,6 +324,7 @@ export interface QueuedTrigger {
   action: TriggerAction;
   loop: string | null;
   ticket: number | null;
+  ref: string | null;
   actor: string | null;
   channel: string | null;
   ts: string | null;
@@ -303,6 +337,7 @@ export interface EnqueueInput {
   action: TriggerAction;
   loop?: string | null;
   ticket?: number | null;
+  ref?: string | null;
   actor?: string | null;
   channel?: string | null;
   ts?: string | null;
@@ -317,9 +352,9 @@ export interface EnqueueInput {
 export function enqueueTrigger(t: EnqueueInput): boolean {
   try {
     const r = db.prepare(
-      `INSERT OR IGNORE INTO trigger_queue (source, dedupe_key, action, loop, ticket, actor, channel, ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(t.source, t.dedupeKey, t.action, t.loop ?? null, t.ticket ?? null,
+      `INSERT OR IGNORE INTO trigger_queue (source, dedupe_key, action, loop, ticket, ref, actor, channel, ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(t.source, t.dedupeKey, t.action, t.loop ?? null, t.ticket ?? null, t.ref ?? null,
           t.actor ?? null, t.channel ?? null, t.ts ?? null);
     return r.changes > 0;
   } catch {
@@ -344,7 +379,7 @@ export function drainTriggers(limit = 20): QueuedTrigger[] {
          AND claimed_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')`,
     ).run();
     const rows = db.prepare(
-      `SELECT id, source, action, loop, ticket, actor, channel, ts, created_at
+      `SELECT id, source, action, loop, ticket, ref, actor, channel, ts, created_at
        FROM trigger_queue WHERE claimed_at IS NULL ORDER BY id LIMIT ?`,
     ).all(limit) as QueuedTrigger[];
     if (rows.length) {
@@ -520,7 +555,7 @@ export async function handleMessage(channel: string, msg: RawMessage): Promise<s
     return 'unknown_command';
   }
 
-  const { action, loop, ticket } = parsed.cmd;
+  const { action, loop, ticket, ref } = parsed.cmd;
   if (action === 'help') {
     try {
       const p = await slack();
@@ -539,13 +574,13 @@ export async function handleMessage(channel: string, msg: RawMessage): Promise<s
 
   const added = enqueueTrigger({
     source: 'slack_command', dedupeKey: `slack:${channel}:${msg.ts}`,
-    action, loop, ticket, actor: user, channel, ts: msg.ts,
+    action, loop, ticket, ref, actor: user, channel, ts: msg.ts,
   });
   if (added) {
     // The audit line: the ACTOR and the NORMALISED command, never the raw text.
     logEvent({ loop: loop && loop !== '*' ? loop : 'supervisor', ticket,
       event: 'slack_command',
-      detail: JSON.stringify({ actor: user, action, loop, ticket, channel, ts: msg.ts }) });
+      detail: JSON.stringify({ actor: user, action, loop, ticket, ref, channel, ts: msg.ts }) });
   }
   return added ? 'queued' : 'duplicate';
 }

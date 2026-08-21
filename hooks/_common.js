@@ -282,6 +282,24 @@ function asList(v) {
  * directly. Var names: ONELOOP_GITLAB_TOKEN / GITLAB_READ_TOKEN (a separate
  * read_api-scope PAT) / GITLAB_TOKEN. NEVER write a token anywhere.
  */
+/**
+ * One non-secret value out of the mode-600 .env, for settings the scrubbed
+ * session env does not carry (GITLAB_PROJECT is the one that matters: a guard
+ * verifying labels against the WRONG project fails closed on every swap and
+ * reads exactly like an outage).
+ */
+function envFile(key) {
+  try {
+    const prefix = key + '=';
+    for (const line of fs.readFileSync(path.join(ONELOOP, '.env'), 'utf8').split('\n')) {
+      if (!line.startsWith(prefix)) continue;
+      const val = line.slice(prefix.length).trim().replace(/^["']|["']$/g, '');
+      if (val) return val;
+    }
+  } catch (_) { /* no .env */ }
+  return null;
+}
+
 function readToken() {
   const fromEnv = process.env.ONELOOP_GITLAB_TOKEN ||
     process.env.GITLAB_READ_TOKEN || process.env.GITLAB_TOKEN;
@@ -305,7 +323,75 @@ function readToken() {
 }
 
 const GITLAB_HOST = process.env.ONELOOP_GITLAB_HOST || 'gitlab.arbisoft.com';
-const GITLAB_PROJECT = process.env.ONELOOP_GITLAB_PROJECT || 'arbisoft/erp';
+const GITLAB_PROJECT = process.env.ONELOOP_GITLAB_PROJECT ||
+  envFile('GITLAB_PROJECT') || 'arbisoft/workstreamai';
+
+// ------------------------------------------------------------- branch policy
+/**
+ * config/branching.json, as the hooks see it.
+ *
+ * The guard and the loop prompts MUST agree about which branch is the base,
+ * which branches are protected, and who may merge what — a guard that denies
+ * what the prompt just instructed is a session spent arguing with itself. One
+ * file, read by both (src/config.ts branchingConfig() is the TypeScript half).
+ * Defaults here mirror that file so a missing/corrupt config still enforces
+ * something sane rather than opening the gate.
+ */
+const BRANCHING_DEFAULTS = {
+  base: 'dev',
+  sizeRouting: false,
+  protected: ['dev', 'stage', 'master', 'main'],
+  promotions: [
+    { from: 'dev', to: 'stage', actor: 'devloop', auto: true },
+    { from: 'stage', to: 'master', actor: 'devloop', auto: false },
+  ],
+  ticketMerge: { actor: 'devloop', requiresLabel: 'Ready to be Merged (Approved)' },
+};
+
+let branchingCache = null;
+
+function branching() {
+  if (branchingCache) return branchingCache;
+  let raw = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(ONELOOP, 'config', 'branching.json'), 'utf8'));
+  } catch (_) { /* defaults */ }
+  const arr = (v, d) => (Array.isArray(v) && v.length ? v : d);
+  branchingCache = {
+    base: typeof raw.base === 'string' && raw.base ? raw.base : BRANCHING_DEFAULTS.base,
+    sizeRouting: raw.sizeRouting === true,
+    protected: arr(raw.protected, BRANCHING_DEFAULTS.protected).map(String),
+    promotions: arr(raw.promotions, BRANCHING_DEFAULTS.promotions)
+      .filter((p) => p && typeof p.from === 'string' && typeof p.to === 'string')
+      .map((p) => ({
+        from: String(p.from), to: String(p.to),
+        actor: typeof p.actor === 'string' ? p.actor : 'devloop',
+        auto: p.auto !== false,
+      })),
+    ticketMerge: {
+      actor: (raw.ticketMerge && typeof raw.ticketMerge.actor === 'string')
+        ? raw.ticketMerge.actor : BRANCHING_DEFAULTS.ticketMerge.actor,
+      requiresLabel: (raw.ticketMerge && typeof raw.ticketMerge.requiresLabel === 'string'
+        && raw.ticketMerge.requiresLabel)
+        ? raw.ticketMerge.requiresLabel : null,
+    },
+  };
+  return branchingCache;
+}
+
+/** One merge request, CLASSIFIED like issueLabelsResult. null data = unverifiable. */
+async function mergeRequestResult(mrIid) {
+  if (!mrIid || !/^\d+$/.test(String(mrIid))) {
+    return { mr: null, kind: 'no_iid', message: 'no merge_request_iid to verify against' };
+  }
+  const r = await gitlabGetResult(
+    'projects/' + encodeURIComponent(GITLAB_PROJECT) + '/merge_requests/' + mrIid);
+  if (!r.ok) return { mr: null, kind: r.kind, message: r.message };
+  if (!r.data || typeof r.data.target_branch !== 'string') {
+    return { mr: null, kind: 'parse', message: 'merge request payload carried no target_branch' };
+  }
+  return { mr: r.data, kind: 'ok', message: '' };
+}
 
 /**
  * Read-only GitLab API GET, CLASSIFIED.
@@ -430,5 +516,6 @@ module.exports = {
   pauseCheck, isSideEffect, SIDE_EFFECT_PREFIXES,
   networkPause, networkCheck, unreachableText,
   asList, gitlabGet, gitlabGetResult, issueLabels, issueLabelsResult, logFailure,
+  envFile, branching, mergeRequestResult,
   GITLAB_HOST, GITLAB_PROJECT,
 };

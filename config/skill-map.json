@@ -5,9 +5,9 @@
     "designer",
     "design-agent"
   ],
+  "_comment_pick_base_branch": "Deliberately NOT in devloop's list any more. That skill decides the base branch from where a bug was discovered (dev/stage/master by environment), which is the real repo's rule; in the sandbox every ticket is cut from and merged into config/branching.json's base and promoted from there. Two contradictory rules in one prompt cost turns and produce wrong MR targets, so the runner states the base and this skill stays out.",
   "devloop": [
     "planning-methodology",
-    "pick-base-branch",
     "django-backend-standards",
     "react-frontend-standards",
     "django-query-optimisation",

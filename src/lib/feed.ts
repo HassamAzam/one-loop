@@ -265,6 +265,50 @@ function isRepeatBlocker(loop: string, iid: number): boolean {
   return false;
 }
 
+// ------------------------------------------------------------------- deploy
+
+/**
+ * The promotion merged; a human now has to deploy the shadow branch.
+ *
+ * This is the fleet's one standing ASK of a person, so it is written to be
+ * actionable on a phone: what landed, which branch, and the exact word to
+ * reply. QA is held until that reply arrives (src/lib/deploys.ts), so the
+ * message also says what is waiting on it — a request with no stated
+ * consequence gets read and put down.
+ *
+ * Posted once per (ticket, ref): a re-run of the merge item finds the work
+ * already done and must not re-page.
+ */
+export async function feedDeployNeeded(iid: number, result: string): Promise<void> {
+  const m = /DEPLOY_REQUESTED:\s*([A-Za-z0-9._\-/]{1,60})[^\S\r\n]*(.*)/.exec(result);
+  const ref = m?.[1] ?? 'stage';
+  const what = oneLine(m?.[2] ?? '', 160);
+
+  try {
+    const row = db.prepare(
+      `SELECT ts FROM events WHERE ticket = ? AND event = 'deploy_ping'
+       ORDER BY id DESC LIMIT 1`,
+    ).get(iid) as { ts: string } | undefined;
+    if (row && Date.now() - (Date.parse(row.ts) || 0) < 60 * 60_000) return;
+  } catch { /* advisory */ }
+  logEvent({ loop: 'devloop', ticket: iid, event: 'deploy_ping', detail: JSON.stringify({ ref }) });
+
+  const ask = `deploy \`${ref}\`, then reply \`deployed\` here (or press *stage deployed* on the dashboard). ` +
+    'QA starts the moment you do.';
+  const p = await poster();
+  if (!p) return;
+  await safe('deploy_needed', 'devloop', iid, async () => {
+    if (p.postStatus) await p.postStatus('devloop', iid, `${prefix()}:rocket: merged & promoted to \`${ref}\` — awaiting deploy`);
+    if (p.postThread) {
+      await p.postThread('devloop', 'feed', iid,
+        `${prefix()}:rocket: merged into the base and promoted to \`${ref}\`${what ? ` — ${what}` : ''}.\n${ask}`);
+    }
+    if (p.postAlert) {
+      await p.postAlert(`${prefix()}:rocket: [#${iid}] needs a deploy — ${ask}`, responsible('devloop'));
+    }
+  });
+}
+
 // ------------------------------------------------------------------ handoff
 
 /** Loop names the handoff marker may name. Anything else is not a loop. */

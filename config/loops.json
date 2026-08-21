@@ -1,0 +1,5 @@
+{
+  "_comment": "Which loops the supervisor actually schedules. A loop left out of 'enabled' keeps its module, its prompts and its hook role — it simply is not dispatched, and Slack's `run <loop>` reports it as unknown. This is the switch for running the pipeline only as far as a given stage, without deleting anything.",
+  "_comment_automation": "'automation' is parked: the sandbox pipeline currently runs ticket -> dev -> review -> merge -> promote -> deploy -> QA, and the regression/automation loop belongs after that. Put it back in the list to re-enable it.",
+  "enabled": ["pm", "designer", "devloop", "codereview", "qa", "orchestrator"]
+}

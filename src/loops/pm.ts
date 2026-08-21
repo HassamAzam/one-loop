@@ -5,6 +5,7 @@
  * tickets. Its only mutation surface is create_issue + issue notes/description
  * edits — it performs no workflow swaps.
  */
+import { GITLAB_PROJECT } from '../config.js';
 import { MINUTES, buildSystemPrompt, scanContract, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — PM
@@ -25,7 +26,7 @@ const spec: LoopSpec = {
   scanTimeoutMs: 5 * MINUTES,
 
   scanPrompt:
-    `Scan GitLab project arbisoft/erp (read-only) for PM work:
+    `Scan GitLab project ${GITLAB_PROJECT} (read-only) for PM work:
 1. Open issues labeled "Need discussion/confirmation" AND "AI" -> kind "clarify".
 2. Open issues labeled "AI" that carry NO entry label — neither "Selected For Development"
    nor "Design" nor any other workflow label — and are not waiting on a human reply

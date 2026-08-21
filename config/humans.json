@@ -1,9 +1,13 @@
 {
-  "_comment": "PLACEHOLDER Slack user ids — fill before going live. Find each id in Slack: profile -> three-dot menu -> 'Copy member ID' (starts with U or W), or via users.list with the monitor token. 'owner' is Hassam (default mention for stuck/stale alerts); 'design_review' is Nouman (design sign-off gate); 'qa_cases' is the QA lead (test-case approval gate); 'merge' is the human who merges approved MRs; 'deploy' is the human who deploys dev->stage; 'ws_go_ahead' is the WS-management go-ahead contact.",
-  "owner": "U_HASSAM_FILL_IN",
-  "merge": "U_MERGE_FILL_IN",
-  "deploy": "U_DEPLOY_FILL_IN",
-  "design_review": "U_NOUMAN_FILL_IN",
+  "_comment": "Slack user ids, resolved 2026-08-21 from the #oneloop-feed member list. Two things read this file: feed.ts mentions the relevant person when a loop is blocked, and slack/listener.ts builds its COMMAND ALLOWLIST from every real id here — so anyone listed can type `deployed`, `pause`, `run <loop>` in a One Loop channel and have it obeyed. Keep the list to people who should be able to drive the fleet; leave a role as a U_..._FILL_IN placeholder to have it fall back to 'owner' for mentions without granting command rights.",
+  "owner": "U07AGQRJF28",
+  "merge": "U07AGQRJF28",
+  "deploy": "U07AGQRJF28",
+  "design_review": "U07TE5DJ856",
   "qa_cases": "U_QA_FILL_IN",
-  "ws_go_ahead": "U_WSMGMT_FILL_IN"
+  "ws_go_ahead": "U_WSMGMT_FILL_IN",
+  "_names": {
+    "U07AGQRJF28": "Hassam Azam — operator; deploys the shadow branches, so 'deployed' is his word",
+    "U07TE5DJ856": "Muhammad Nouman — product owner, design sign-off"
+  }
 }

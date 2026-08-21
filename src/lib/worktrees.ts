@@ -10,15 +10,85 @@
  * `rm -rf state/` is safe at any time.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
+import {
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { ROOT, envOr, envPath, BRANCH_PREFIX } from '../config.js';
+import { dirname, join, resolve } from 'node:path';
+import { ROOT, envOr, envPath, BASE_BRANCH, BRANCH_PREFIX } from '../config.js';
 import { findTicketMr } from './gitlab.js';
 import { logEvent } from './db.js';
 
-const ERP = envPath('ERP_REPO', join(homedir(), 'Documents', 'erp'));
+const ERP = envPath('ERP_REPO', join(homedir(), 'Documents', 'workstreamai'));
 const WT = envPath('WT_ROOT', join(homedir(), 'Documents', 'one-loop-worktrees'));
+
+/**
+ * Local-dev seeding.
+ *
+ * The sandbox repo is a content clone of arbisoft/erp, so the code is
+ * identical — but everything a checkout needs to actually RUN is gitignored
+ * and therefore absent: the virtualenv, node_modules, hrdb/local_settings.py,
+ * frontend/src/constants/config.js. A worktree without them cannot run a
+ * single test, and a dev agent that cannot run tests writes code it cannot
+ * verify. So each new worktree borrows them from a repo that is already set
+ * up on this machine (SEED_FROM, normally the real ~/Documents/erp).
+ *
+ * Links for the heavy, read-mostly directories; copies for the small config
+ * files, because a worktree editing a symlinked settings file would edit the
+ * seed repo's own settings. Every entry is optional: a missing seed just
+ * means that convenience is unavailable, never a failed lease.
+ */
+const SEED_FROM = envPath('ONELOOP_SEED_FROM', join(homedir(), 'Documents', 'erp'));
+const SEED_LINKS = envOr('ONELOOP_SEED_LINKS', 'venv,node_modules')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+const SEED_COPIES = envOr('ONELOOP_SEED_COPIES', 'hrdb/local_settings.py,frontend/src/constants/config.js')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
+/** Refuse seed paths that climb out of the seed repo or the worktree. */
+function insideRepo(root: string, rel: string): string | null {
+  const abs = resolve(root, rel);
+  return abs === root || abs.startsWith(`${root}/`) ? abs : null;
+}
+
+function seedWorktree(dir: string, iid: number): { linkedNodeModules: boolean } {
+  let linkedNodeModules = false;
+  // Django's LOG_ROOT is BASE_DIR/../logs — a SIBLING of the checkout, not part
+  // of it. In ~/Documents/erp that directory happens to exist; under the
+  // worktree root it does not, and its absence makes `manage.py check` (and so
+  // every test run) die with "Unable to configure handler 'costingLogFile'" —
+  // a message that names logging and says nothing about a missing directory.
+  try {
+    mkdirSync(join(dirname(dir), 'logs'), { recursive: true });
+  } catch (e) {
+    logEvent({ loop: 'supervisor', ticket: iid, event: 'worktree_seed_failed', detail: `logs dir: ${String(e).slice(0, 200)}` });
+  }
+  if (!existsSync(SEED_FROM)) return { linkedNodeModules };
+  for (const rel of SEED_LINKS) {
+    const src = insideRepo(SEED_FROM, rel);
+    const dest = insideRepo(dir, rel);
+    if (!src || !dest || !existsSync(src)) continue;
+    try {
+      if (existsSync(dest) || lstatSync(dest, { throwIfNoEntry: false })) continue;
+      mkdirSync(dirname(dest), { recursive: true });
+      symlinkSync(src, dest);
+      if (rel === 'node_modules') linkedNodeModules = true;
+    } catch (e) {
+      logEvent({ loop: 'supervisor', ticket: iid, event: 'worktree_seed_failed', detail: `${rel}: ${String(e).slice(0, 200)}` });
+    }
+  }
+  for (const rel of SEED_COPIES) {
+    const src = insideRepo(SEED_FROM, rel);
+    const dest = insideRepo(dir, rel);
+    if (!src || !dest || !existsSync(src) || existsSync(dest)) continue;
+    try {
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(src, dest);
+    } catch (e) {
+      logEvent({ loop: 'supervisor', ticket: iid, event: 'worktree_seed_failed', detail: `${rel}: ${String(e).slice(0, 200)}` });
+    }
+  }
+  return { linkedNodeModules };
+}
 
 /**
  * Bot identity for everything the fleet produces.
@@ -56,11 +126,12 @@ function git(args: string[], opts: { cwd?: string } = {}): string {
 export interface WorktreeLease { dir: string; port: number; branch: string }
 
 /**
- * Lease (or re-attach to) the worktree for a ticket. Base branch follows the
- * Minor/Major rule decided by the caller: Minor -> origin/stage, Major -> origin/dev.
+ * Lease (or re-attach to) the worktree for a ticket. The base branch is the
+ * caller's, defaulting to config/branching.json's `base` — in this repo every
+ * ticket is cut from dev and promoted dev -> stage -> master afterwards.
  * Idempotent: an existing worktree/branch is reused, never recreated.
  */
-export function leaseWorktree(iid: number, slug: string, base: 'dev' | 'stage'): WorktreeLease {
+export function leaseWorktree(iid: number, slug: string, base: string = BASE_BRANCH): WorktreeLease {
   const leases = readLeases();
   const existing = Object.entries(leases).find(([, v]) => v.iid === iid);
   const port = existing
@@ -105,11 +176,19 @@ export function leaseWorktree(iid: number, slug: string, base: 'dev' | 'stage'):
       logEvent({ loop: 'supervisor', ticket: iid, event: 'git_identity_failed', detail: String(e) });
     }
 
-    // Own node_modules per worktree — the ERP dev server needs it.
-    try {
-      execFileSync('npm', ['ci'], { cwd: dir, stdio: 'inherit' });
-    } catch (e) {
-      logEvent({ loop: 'supervisor', ticket: iid, event: 'worktree_npm_ci_failed', detail: String(e) });
+    // Borrow the local-dev bits git does not carry (venv, node_modules,
+    // local_settings.py, frontend config.js) from the already-set-up repo.
+    const { linkedNodeModules } = seedWorktree(dir, iid);
+
+    // Only pay for an install when the seed did not provide one. `npm ci` on
+    // this codebase is minutes of wall clock per ticket, and it was being paid
+    // every single lease.
+    if (!linkedNodeModules && !existsSync(join(dir, 'node_modules'))) {
+      try {
+        execFileSync('npm', ['ci'], { cwd: dir, stdio: 'inherit' });
+      } catch (e) {
+        logEvent({ loop: 'supervisor', ticket: iid, event: 'worktree_npm_ci_failed', detail: String(e) });
+      }
     }
   }
   return { dir, port, branch };

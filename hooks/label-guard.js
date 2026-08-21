@@ -54,10 +54,17 @@ const TRANSITIONS = {
   dev_claim:       [['Selected For Development'], ['In Progress']],
   dev_to_review:   [['In Progress'], ['In Review']],
   dev_release:     [['In Progress'], ['Selected For Development']],   // stale-claim repair
+  // DevLoop, post-merge. Was human-only until agents were allowed to merge;
+  // the authorisation for it is the ticket already carrying the CodeReview
+  // approval label, which is exactly what git-guard verifies before the merge.
+  dev_merged:      [['Ready to be Merged (Approved)'], ['In QA']],
   // CodeReview
   review_approved: [['In Review'], ['Ready to be Merged (Approved)']],
   // QA agent
   qa_pass:         [['In QA'], ['Ready For Deployment']],
+  // Same verdict on a ticket that failed QA earlier: the QA Issues marker goes
+  // with it, so a fixed ticket stops reading as broken on the board.
+  qa_pass_clear:   [['In QA', 'QA Issues'], ['Ready For Deployment']],
   qa_fail:         [['In QA'], ['QA Issues', 'Selected For Development']],
   // Automation tracing a stage regression back to a ticket
   automation_reopen:     [[], ['QA Issues', 'Selected For Development']],
@@ -65,16 +72,17 @@ const TRANSITIONS = {
                           ['QA Issues', 'Selected For Development']],
   // Designer -- GATED by ALLOW_DESIGN_SWAP until the Design-tag ruling lands
   design_to_dev:   [[DESIGN_TAG], ['Selected For Development']],
-  // DELIBERATELY ABSENT (human-only): approved->In QA (post-merge),
-  // QA Issues->In QA (post-deploy re-test), anything touching HUMAN_ONLY.
+  // DELIBERATELY ABSENT (human-only): QA Issues->In QA by hand, clearing
+  // 'Ready For Deployment' (that is a production release), anything touching
+  // HUMAN_ONLY.
 };
 
 const ROLE_TRANSITIONS = {
   pm:           [],                              // PM's surface is create_issue
   designer:     ['design_to_dev'],
-  devloop:      ['dev_claim', 'dev_to_review', 'dev_release'],
+  devloop:      ['dev_claim', 'dev_to_review', 'dev_release', 'dev_merged'],
   codereview:   ['review_approved'],
-  qa:           ['qa_pass', 'qa_fail'],
+  qa:           ['qa_pass', 'qa_pass_clear', 'qa_fail'],
   automation:   ['automation_reopen', 'automation_reopen_rfd'],
   orchestrator: [],                              // monitor only -- zero mutations
 };

@@ -5,6 +5,7 @@
  * / automation_reopen_rfd. Also files fresh PM-style tickets for regressions
  * with no traceable origin (create_issue is permitted for this role).
  */
+import { GITLAB_PROJECT } from '../config.js';
 import { MINUTES, buildSystemPrompt, scanContract, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — Automation
@@ -26,7 +27,7 @@ const spec: LoopSpec = {
   coding: true,
 
   scanPrompt:
-    `Scan GitLab project arbisoft/erp (read-only) for automation work:
+    `Scan GitLab project ${GITLAB_PROJECT} (read-only) for automation work:
 1. Open issues labeled "Ready For Deployment" AND "AI" that have not been re-verified in
    the last 24h (no recent note starting "verified:") -> kind "verify".
 2. Recently merged MRs (last 24h) into stage whose tickets are already Ready For

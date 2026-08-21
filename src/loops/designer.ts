@@ -6,6 +6,7 @@
  * Design -> Selected For Development swap stays HUMAN-performed until the
  * Design-swap ruling lands.
  */
+import { GITLAB_PROJECT } from '../config.js';
 import { MINUTES, buildSystemPrompt, scanContract, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — Designer
@@ -27,7 +28,7 @@ const spec: LoopSpec = {
   scanTimeoutMs: 5 * MINUTES,
 
   scanPrompt:
-    `Scan GitLab project arbisoft/erp (read-only) for design work:
+    `Scan GitLab project ${GITLAB_PROJECT} (read-only) for design work:
 1. Open issues labeled "Design" AND "AI" with NO issue note starting with "design-draft:"
    -> kind "design" (fresh design needed).
 2. Open issues labeled "Design" AND "AI" that HAVE a "design-draft:" note AND have newer

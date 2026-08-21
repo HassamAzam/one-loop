@@ -382,6 +382,22 @@
           </div>
 
           <div class="ctl">
+            <h3>Deploy gate</h3>
+            <p>QA does not start when a ticket reaches <b>In QA</b> — that only means merged and
+              promoted. It starts when a human confirms the shadow branch is actually up. Press
+              this after you deploy (same as typing <code>deployed</code> in a One Loop channel).</p>
+            <div class="row">
+              <select id="dep-ref">
+                <option value="stage">stage</option>
+                <option value="master">master</option>
+              </select>
+              <input id="dep-ticket" type="number" min="1" placeholder="ticket (optional)" style="width:150px">
+              <button id="c-deployed" class="go" disabled>Mark deployed</button>
+            </div>
+            <p id="c-deploy-state" class="muted"></p>
+          </div>
+
+          <div class="ctl">
             <h3>Stop a single loop</h3>
             <p><code>state/DRAIN-&lt;loop&gt;</code> — that loop finishes in-flight work and
               claims nothing new. The rest of the fleet keeps running.</p>
@@ -722,6 +738,11 @@ $('btn-stop').addEventListener('click', () => {
 $('c-pause').addEventListener('click', () => run('pause', { note: 'stopped from dashboard' }));
 $('c-resume').addEventListener('click', () => run('resume', {}));
 $('c-dry-on').addEventListener('click', () => run('dry_run_on', {}));
+$('c-deployed').addEventListener('click', () => {
+  const t = ($('dep-ticket').value || '').trim();
+  run('deployed', { ref: $('dep-ref').value, ticket: t === '' ? null : Number(t) })
+    .then(() => { $('dep-ticket').value = ''; });
+});
 $('btn-dry').addEventListener('click', () => {
   if (!STATE) return;
   if (STATE.control.dry_run) goLive(); else run('dry_run_on', {});
@@ -734,9 +755,10 @@ function goLive() {
     okLabel: 'Go live',
     phrase: 'GO LIVE',
     html: '<p style="font-size:12px;line-height:1.6">With DRY RUN off, agent sessions may '
-      + 'swap workflow labels, post comments, push branches and open merge requests against '
-      + '<b>gitlab.arbisoft.com/arbisoft/erp</b> for real. Nothing else about the fleet '
-      + 'changes.</p>',
+      + 'swap workflow labels, post comments, push branches, open merge requests and '
+      + '<b>merge them</b> (ticket MRs into the base branch, then the promotion up the chain) '
+      + 'against <b>gitlab.arbisoft.com/arbisoft/workstreamai</b> for real. Deploying stays '
+      + 'human. Nothing else about the fleet changes.</p>',
     onConfirm: () => run('dry_run_off', { confirm: 'GO LIVE' }),
   });
 }
@@ -1241,7 +1263,7 @@ function renderAgents(s, c) {
 
   // ---- control widgets ----
   const dis = !CTL_ON;
-  ['c-pause', 'c-resume', 'c-dry-on', 'c-dry-off', 'clr-preview', 'rst-preview']
+  ['c-pause', 'c-resume', 'c-dry-on', 'c-dry-off', 'c-deployed', 'clr-preview', 'rst-preview']
     .forEach((id) => { $(id).disabled = dis; });
   if (dis) { $('clr-go').disabled = true; $('rst-go').disabled = true; }
 
@@ -1260,6 +1282,12 @@ function renderAgents(s, c) {
   dpill.textContent = !MODE_KNOWN ? 'UNKNOWN' : c.dry_run ? 'ON' : 'OFF — LIVE';
   $('c-dry-on').disabled = dis || !MODE_KNOWN || c.dry_run;
   $('c-dry-off').disabled = dis || !MODE_KNOWN || !c.dry_run;
+
+  const dep = c.last_deploy;
+  $('c-deploy-state').textContent = dep
+    ? 'Last recorded: ' + dep.ref + ' at ' + dep.at
+      + (dep.ticket ? ' for #' + dep.ticket : '') + ' (' + (dep.actor || 'unknown') + ').'
+    : 'Nothing recorded yet — QA is held until a deploy is confirmed here or in Slack.';
 
   const draining = {};
   (c.drains || []).forEach((d) => { draining[d.loop] = d.since; });

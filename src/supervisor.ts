@@ -27,14 +27,15 @@
 import 'dotenv/config';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT } from './config.js';
+import { ROOT, branchingConfig, promotionChain } from './config.js';
 import { db, logEvent, heartbeat, reapOrphanSessions } from './lib/db.js';
+import { deployGate, lastDeploy, recordDeploy } from './lib/deploys.js';
 import { reportAuth } from './lib/auth.js';
 import { quotaConfig, quotaPause, shouldPause, windowUsage } from './lib/quota.js';
 import { isReachable, networkGate } from './lib/reachability.js';
 import { reapMergedWorktrees } from './lib/worktrees.js';
 import { runScan, runWorker, runOrchestrator, type WorkItem } from './run-iteration.js';
-import { LOOPS, loopByName, type LoopSpec } from './loops/index.js';
+import { ALL_LOOPS, LOOPS, UNKNOWN_ENABLED, loopByName, type LoopSpec } from './loops/index.js';
 import {
   ackTrigger, completeTrigger, drainTriggers, pendingTriggerCount, startListener,
   type QueuedTrigger,
@@ -116,6 +117,30 @@ function due(loop: LoopSpec, now: number): boolean {
   return now - (lastRun[loop.name] ?? 0) >= loop.schedule.intervalMs;
 }
 
+/**
+ * QA's deploy gate, applied to SCAN RESULTS rather than inside the QA prompt.
+ *
+ * 'In QA' means merged and promoted — not deployed. A human puts the shadow
+ * stage branch up and says so, and only then is there a build to test. Held
+ * here, in the supervisor, because it must be deterministic: a QA agent asked
+ * to judge "is my change live?" against the previous build will sometimes say
+ * yes, and a false green is the most expensive output this fleet can produce.
+ * The ticket stays In QA and is simply re-offered on the next scan.
+ */
+const qaHoldLogged = new Map<number, number>();
+function qaDeployGate(item: WorkItem): boolean {
+  const verdict = deployGate(item.iid);
+  if (verdict.open) return true;
+  // One event per ticket per hour: the scan runs every 5 minutes and an
+  // un-deployed ticket is the NORMAL state while waiting on a person.
+  const last = qaHoldLogged.get(item.iid) ?? 0;
+  if (Date.now() - last > 3600_000) {
+    qaHoldLogged.set(item.iid, Date.now());
+    logEvent({ loop: 'qa', ticket: item.iid, event: 'qa_waiting_deploy', detail: verdict.reason });
+  }
+  return false;
+}
+
 async function iterate(loop: LoopSpec): Promise<void> {
   lastRun[loop.name] = Date.now();
   writeFileSync(lastRunFile, JSON.stringify(lastRun, null, 2));
@@ -126,12 +151,14 @@ async function iterate(loop: LoopSpec): Promise<void> {
     return;
   }
 
-  const items: WorkItem[] = await runScan(loop);       // fresh Haiku session, read-only
+  const scanned: WorkItem[] = await runScan(loop);      // fresh Haiku session, read-only
   heartbeat(loop.name);
   logEvent({
     loop: loop.name, event: 'scan',
-    detail: JSON.stringify({ found: items.map((i) => i.iid) }),
+    detail: JSON.stringify({ found: scanned.map((i) => i.iid) }),
   });
+
+  const items = loop.name === 'qa' ? scanned.filter(qaDeployGate) : scanned;
 
   for (const item of items) {
     const key = `${loop.name}:${item.iid}`;
@@ -191,11 +218,14 @@ function statusReport(only: string | null): string {
     : ':white_check_mark: running';
   const flight = [...inFlight.keys()];
 
+  const gateRef = branchingConfig().deployGate.ref;
+  const dep = lastDeploy(gateRef);
   return [
     `*One Loop* — ${mode}${existsSync(join(STATE, 'DRY_RUN')) ? '  ·  _dry run_' : ''}`,
     ...lines,
     `in flight: ${flight.length ? flight.map((k) => `\`${k}\``).join(', ') : 'nothing'}`,
     `queued triggers: ${pendingTriggerCount()}`,
+    `last \`${gateRef}\` deploy: ${dep ? `${dep.at} (${mins(dep.at)})` : 'never — QA is held until you say `deployed`'}`,
   ].join('\n');
 }
 
@@ -267,6 +297,21 @@ async function applyTrigger(t: QueuedTrigger): Promise<void> {
       case 'status': {
         reply = statusReport(t.loop);
         result = 'reported';
+        break;
+      }
+      // A human confirming they deployed a shadow branch. This is the ONLY
+      // way the deploy gate opens — nothing an agent does writes this row —
+      // and it is why the QA loop can trust that there is a build to test.
+      case 'deployed': {
+        const ref = safeWord(t.ref, branchingConfig().deployGate.ref);
+        const row = recordDeploy({
+          ref, ticket: t.ticket ?? null, actor: t.actor ?? null, source: 'slack',
+        });
+        const released = LOOPS.some((l) => l.name === 'qa')
+          ? '  QA picks up anything waiting on it within 5 minutes (`run qa` to go now).'
+          : '';
+        result = `deploy recorded (${ref})`;
+        reply = `:white_check_mark: Recorded: \`${ref}\` deployed${t.ticket ? ` for #${t.ticket}` : ''} at ${row.at}.${released}`;
         break;
       }
       case 'run': {
@@ -424,6 +469,20 @@ setInterval(drainSlackTriggers, 10_000);
 void tick().catch((e) => console.error('[supervisor] tick:', e));
 rotateIterationLogs();
 logEvent({ loop: 'supervisor', event: 'supervisor_start', detail: String(process.pid) });
+{
+  const parked = ALL_LOOPS.filter((l) => !LOOPS.includes(l)).map((l) => l.name);
+  console.log(`[supervisor] branches — base '${branchingConfig().base}', promotion ${promotionChain()}` +
+    (branchingConfig().deployGate.enabled
+      ? `; QA held until a human records a '${branchingConfig().deployGate.ref}' deploy`
+      : '; deploy gate OFF'));
+  if (parked.length) console.log(`[supervisor] parked loops (config/loops.json): ${parked.join(', ')}`);
+  if (UNKNOWN_ENABLED.length) {
+    // A typo here silently parks a loop, which looks exactly like a loop that
+    // is running and finding nothing.
+    console.warn(`[supervisor] config/loops.json enables unknown loop(s): ${UNKNOWN_ENABLED.join(', ')}`);
+    logEvent({ loop: 'supervisor', event: 'unknown_enabled_loops', detail: UNKNOWN_ENABLED.join(',') });
+  }
+}
 {
   const cfg = quotaConfig();
   console.log(`[supervisor] up — pid ${process.pid}, ${LOOPS.length} loops; quota ` +

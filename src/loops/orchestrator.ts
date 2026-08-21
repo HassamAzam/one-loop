@@ -6,6 +6,7 @@
  * the session cross-checks against GitLab and writes a sprint report that the
  * SUPERVISOR (not the agent) posts to oneloop-management.
  */
+import { GITLAB_PROJECT } from '../config.js';
 import { MINUTES, buildSystemPrompt, type LoopSpec, type WorkItemCtx } from './common.js';
 
 const PERSONA = `# One Loop — Orchestrator (monitor only)
@@ -33,7 +34,7 @@ const spec: LoopSpec = {
 design). Monitor digest from the local SQLite DB:
 ${ctx.item.hint ?? '{}'}
 
-Cross-check anything surprising against GitLab project arbisoft/erp (gitlab.arbisoft.com)
+Cross-check anything surprising against GitLab project ${GITLAB_PROJECT} (gitlab.arbisoft.com)
 using the read-only tools available. Then write a Slack-formatted sprint report:
 1) What moved in the last 24h (ticket -> state),
 2) What is blocked and who is being waited on,
