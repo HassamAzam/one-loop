@@ -62,9 +62,39 @@ function isBranchRead(rest) {
   return rest.filter((t) => !t.startsWith('-')).length === 0;   // bare `git branch` lists
 }
 
-/** `git worktree list` is a read; add/remove/prune are not. */
-function isWorktreeRead(rest) {
-  return rest[0] === 'list';
+/**
+ * Several git subcommands in WRITE_GIT are only writes in SOME of their forms,
+ * and denying the read form teaches the agent the wrong lesson in the worst
+ * possible words: `git remote -v` came back as "Role 'pm' has read-only git.
+ * Only the devloop mutates the repo" when the loop was doing nothing but
+ * printing a URL. Each entry answers one question — is THIS invocation a read?
+ */
+const READ_FORMS = {
+  // `git worktree list` is a read; add/remove/prune/move are not.
+  worktree: (rest) => rest[0] === 'list',
+  // `git remote`, `-v`, `show <name>`, `get-url <name>` read; add/rename/
+  // remove/set-url/prune/update write.
+  remote: (rest) => {
+    const positional = rest.filter((t) => !t.startsWith('-'));
+    if (!positional.length) return true;                       // bare / -v
+    return positional[0] === 'show' || positional[0] === 'get-url';
+  },
+  // `git stash list|show` read; push/pop/apply/drop/clear write.
+  stash: (rest) => rest[0] === 'list' || rest[0] === 'show',
+  // `git tag -l/--list/-n` lists; a positional name creates.
+  tag: (rest) => {
+    if (rest.some((t) => ['-d', '--delete', '-a', '-s', '-m', '-f', '--force'].includes(t))) return false;
+    if (rest.some((t) => t === '-l' || t === '--list' || t.startsWith('-n'))) return true;
+    return rest.filter((t) => !t.startsWith('-')).length === 0;
+  },
+  // `git apply --check/--stat/--summary` is a dry run.
+  apply: (rest) => rest.some((t) => ['--check', '--stat', '--summary', '--numstat'].includes(t)),
+  branch: (rest) => isBranchRead(rest),
+};
+
+function isReadForm(sub, rest) {
+  const fn = READ_FORMS[sub];
+  return typeof fn === 'function' ? fn(rest) : false;
 }
 
 /** POSIX-ish shell tokenizer (shlex.split port). Throws on unbalanced quotes. */
@@ -201,8 +231,7 @@ function guardBash(command, r, cwd) {
     const sub = args[0];
     const rest = args.slice(1);
 
-    const readOnlyForm = (sub === 'branch' && isBranchRead(rest))
-      || (sub === 'worktree' && isWorktreeRead(rest));
+    const readOnlyForm = isReadForm(sub, rest);
     if (r !== 'devloop' && WRITE_GIT.has(sub) && !readOnlyForm) {
       // Non-dev loops have no business moving HEAD either. Read-only =
       // log/diff/show/status/blame/fetch/ls-files/grep/rev-parse, plus the

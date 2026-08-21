@@ -142,6 +142,23 @@ expect_deny "creating an off-namespace branch still denied"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch -D oneloop/x"}}'
 expect_deny "read-only roles may not delete branches"
 
+# Same shape, other subcommands: `git remote -v` printing a URL was denied with
+# "Only the devloop mutates the repo", which is both wrong and misleading.
+run git-guard.js pm '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git remote -v"}}'
+expect_allow "git remote -v allowed for a read-only role"
+run git-guard.js codereview '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git remote show origin"}}'
+expect_allow "git remote show allowed for a read-only role"
+run git-guard.js pm '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git remote add evil https://example.com/x.git"}}'
+expect_deny "git remote add still denied"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git stash list"}}'
+expect_allow "git stash list allowed for a read-only role"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git stash push -m wip"}}'
+expect_deny "git stash push still denied"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git tag --list"}}'
+expect_allow "git tag --list allowed for a read-only role"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git tag v9.9.9"}}'
+expect_deny "git tag <name> still denied"
+
 # 5d. The label machine is declared in config/labels.json AND in the guard.
 #     Drift between them is invisible at runtime, so check it here.
 if node "$ROOT/scripts/verify-label-machine.mjs" >/dev/null 2>&1; then
