@@ -36,6 +36,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from '../config.js';
 import { db, logEvent } from './db.js';
+import { slackEnabled } from './lane.js';
 
 type Poster = {
   postStatus?: (loop: string, ticket: string | number, text: string) => Promise<unknown>;
@@ -49,6 +50,14 @@ let cached: Poster | null | undefined;
 
 async function poster(): Promise<Poster | null> {
   if (cached !== undefined) return cached;
+  // A fleet configured silent never loads the Slack layer at all. Checked here,
+  // once, rather than at each of the eight call sites: every narration path in
+  // this file funnels through poster(), so this is the single point where
+  // "this fleet does not speak" can be made true rather than remembered.
+  if (!slackEnabled()) {
+    cached = null;
+    return cached;
+  }
   try {
     // slack/post.js is CommonJS. Importing it from a CJS-transpiled module hands
     // back the named exports; from a true ESM module it hands back { default }.

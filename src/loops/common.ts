@@ -7,6 +7,7 @@ import { BRANCH_PREFIX } from '../config.js';
 import {
   BASE_BRANCH, branchingConfig, labelsConfig, promotionChain, GITLAB_PROJECT, type LoopName,
 } from '../config.js';
+import { lane, laneScanClause } from '../lib/lane.js';
 import { skillsBlockFor } from '../lib/skills.js';
 
 export interface WorkItem {
@@ -58,6 +59,7 @@ export const MINUTES = MIN;
 
 export function scanContract(): string {
   return (
+    laneScanClause() + '\n\n' +
     'Reply with ONLY a JSON array of work items, no prose before or after: ' +
     '[{"iid": <number>, "kind": "<string>", "title": "<string>", "hint": "<string>"}]. ' +
     'Reply with [] when there is nothing to do. Never take any action — you are a read-only scanner.'
@@ -113,9 +115,17 @@ QA does not start from the label — it starts when a human records the deploy.`
 }
 
 export function commonRules(role: LoopName): string {
+  const l = lane();
   return `## Hard rules
 - You are the '${role}' loop of One Loop, an autonomous sprint system for ${GITLAB_PROJECT}
   on gitlab.arbisoft.com. GitLab is your ONLY external system.
+- LANE: you belong to the '${l.name}' fleet, and you work ONLY on tickets labelled
+  '${l.tag}'. A second fleet runs the same roles as you against this same project${
+  l.foreignTags.length ? `, and its tickets carry ${l.foreignTags.map((t) => `'${t}'`).join(' / ')}` : ''
+}. Before your first mutation on a ticket, confirm it carries '${l.tag}'; if it does not,
+  do nothing to it and say so in your report. A guard denies these mutations anyway, but
+  discovering that costs a turn. Never add, remove, or swap a lane tag — they are markers,
+  like 'AI', and only a human assigns work to a fleet.
 - Perform only YOUR role's transitions listed above; a PreToolUse guard denies everything
   else and its denial message tells you the legal move — obey it, never retry a denied call.
 - Claim protocol: after any claim swap, post the issue note exactly

@@ -330,5 +330,22 @@ else
   bad "log-event persisted an event row"
 fi
 
+# 11. Lane guard — two fleets share one GitLab project, so a fleet must not
+#     touch the other's tickets. These run WITHOUT a reachable GitLab (the
+#     sandbox has no token), which exercises the fail-closed path: unable to
+#     read the tag means unable to prove the ticket is ours, and an unprovable
+#     ticket in a shared project is not safe to mutate.
+run lane-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__update_issue","tool_input":{"issue_iid":4,"labels":["AI","In Review"]}}'
+expect_deny "lane guard fails closed when the ticket's tag cannot be read"
+run lane-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/x"}}'
+expect_allow "lane guard ignores non-mutating tools"
+run lane-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"dev","target_branch":"stage"}}'
+expect_allow "lane guard ignores a promotion MR (no ticket — that is git-guard's job)"
+# The lane the checkout declares must reach the guard, or every deny message
+# names the wrong fleet and a real collision reads as a config error.
+LANE_TAG=$(ONELOOP_HOME="$ROOT" node -e '
+  process.stdout.write(require("'"$ROOT"'/hooks/_common.js").lane().tag);')
+if [ -n "$LANE_TAG" ]; then ok "lane tag resolves from config ('$LANE_TAG')"; else bad "lane tag resolves from config"; fi
+
 echo "== $PASS passed, $FAIL failed =="
 [ $FAIL -eq 0 ]

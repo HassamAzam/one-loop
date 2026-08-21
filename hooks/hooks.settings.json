@@ -31,6 +31,16 @@
         ]
       },
       {
+        "matcher": "^mcp__gitlab__(update_issue|create_issue_note|create_merge_request|update_merge_request|merge_merge_request|create_merge_request_note|create_merge_request_thread|create_merge_request_discussion_note|push_files|create_branch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$ONELOOP_ROLE\" ] || exit 0; exec \"${ONELOOP_NODE:-node}\" /Users/hassam.azam/Documents/one-loop/hooks/lane-guard.js",
+            "timeout": 20
+          }
+        ]
+      },
+      {
         "matcher": "^mcp__gitlab__(create_issue|update_issue|create_label|update_label|delete_label)$",
         "hooks": [
           {

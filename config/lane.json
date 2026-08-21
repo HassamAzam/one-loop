@@ -1,0 +1,16 @@
+{
+  "_comment": "WHICH FLEET THIS CHECKOUT IS. The two fleets run the same agents, skills and guardrails against the SAME GitLab project and differ only in orchestration, so the project cannot tell them apart on its own — a loop scan asking for ['Selected For Development','AI'] would happily claim a ticket handed to the agentic fleet. The lane tag is what keeps them apart, and it is enforced by hooks/lane-guard.js, not merely requested in a prompt.",
+
+  "_comment_name": "loop = tickets arrive by label and a supervisor polls for them. agentic = one ticket is handed to a single end-to-end run.",
+  "name": "loop",
+  "description": "polling loops; tickets arrive by label",
+
+  "_comment_tag": "GitLab label marking a ticket as this fleet's. A MARKER, like 'AI' — outside the workflow state machine, never swapped, never removed. Put it on a ticket to give that ticket to this fleet.",
+  "tag": "Loop",
+
+  "_comment_foreignTags": "Every other fleet's tag. A ticket carrying one of these is not ours even if it also carries ours, because the overlap means someone mis-labelled it and the safe reading of an ambiguous ticket is 'leave it alone'.",
+  "foreignTags": ["Agentic"],
+
+  "_comment_slack": "Both fleets can share one .env, so Slack tokens are present either way. Whether a fleet SPEAKS is a property of the fleet, not the environment. ONELOOP_SLACK=off can force this false, but never true — a fleet configured silent must not start talking because the environment happens to carry credentials.",
+  "slack": true
+}

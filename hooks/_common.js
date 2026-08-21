@@ -348,6 +348,35 @@ const BRANCHING_DEFAULTS = {
   ticketMerge: { actor: 'devloop', requiresLabel: 'Ready to be Merged (Approved)' },
 };
 
+/**
+ * config/lane.json, the hook-side half of src/lib/lane.ts. Which fleet this
+ * checkout is, and which tickets are therefore its own. Defaults to the loop
+ * lane because that is the safe reading of a missing file: 'Loop' tickets are
+ * the ones a human hands to the polling fleet, and treating an unconfigured
+ * checkout as the agentic fleet would let it claim them.
+ */
+const LANE_DEFAULTS = {
+  name: 'loop', tag: 'Loop', foreignTags: ['Agentic'], slack: true,
+};
+let laneCache = null;
+
+function lane() {
+  if (laneCache) return laneCache;
+  let raw = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(ONELOOP, 'config', 'lane.json'), 'utf8'));
+  } catch (_) { /* defaults */ }
+  laneCache = {
+    name: typeof raw.name === 'string' && raw.name ? raw.name : LANE_DEFAULTS.name,
+    tag: typeof raw.tag === 'string' && raw.tag ? raw.tag : LANE_DEFAULTS.tag,
+    foreignTags: Array.isArray(raw.foreignTags)
+      ? raw.foreignTags.filter((t) => typeof t === 'string' && t)
+      : LANE_DEFAULTS.foreignTags,
+    slack: raw.slack !== false,
+  };
+  return laneCache;
+}
+
 let branchingCache = null;
 
 function branching() {
@@ -523,6 +552,6 @@ module.exports = {
   pauseCheck, isSideEffect, SIDE_EFFECT_PREFIXES,
   networkPause, networkCheck, unreachableText,
   asList, gitlabGet, gitlabGetResult, issueLabels, issueLabelsResult, logFailure,
-  envFile, branching, mergeRequestResult,
+  envFile, branching, lane, mergeRequestResult,
   GITLAB_HOST, GITLAB_PROJECT,
 };
