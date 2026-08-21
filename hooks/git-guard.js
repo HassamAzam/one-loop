@@ -39,6 +39,34 @@ const WRITE_GIT = new Set(['push', 'commit', 'merge', 'rebase', 'reset', 'revert
   'cherry-pick', 'clean', 'tag', 'stash', 'am', 'apply', 'remote', 'pull', 'mv',
   'rm', 'restore', 'worktree', 'checkout', 'switch', 'branch']);
 
+/**
+ * `git branch` is two different commands wearing one name: it CREATES a branch
+ * with a positional argument, and it LISTS branches with -l/--list/-a/-r or
+ * with nothing at all. Treating every `git branch` as a write denied
+ * `git branch --list '*ticket-3*'` — the idempotency check the dev loop is
+ * explicitly told to perform before creating anything — with a message about
+ * naming policy, which reads as "your branch name is wrong" when the agent was
+ * only looking. It cost a real run before this was fixed.
+ */
+const BRANCH_LIST_FLAGS = new Set(['-l', '--list', '-a', '--all', '-r', '--remotes',
+  '-v', '-vv', '--verbose', '--contains', '--no-contains', '--merged', '--no-merged',
+  '--points-at', '--format', '--sort', '--show-current', '-i', '--ignore-case',
+  '--column', '--no-column']);
+const BRANCH_MUTATE_FLAGS = new Set(['-d', '-D', '--delete', '-m', '-M', '--move',
+  '-c', '-C', '--copy', '-f', '--force', '--edit-description',
+  '-u', '--set-upstream-to', '--unset-upstream']);
+
+function isBranchRead(rest) {
+  if (rest.some((t) => BRANCH_MUTATE_FLAGS.has(t))) return false;
+  if (rest.some((t) => BRANCH_LIST_FLAGS.has(t))) return true;
+  return rest.filter((t) => !t.startsWith('-')).length === 0;   // bare `git branch` lists
+}
+
+/** `git worktree list` is a read; add/remove/prune are not. */
+function isWorktreeRead(rest) {
+  return rest[0] === 'list';
+}
+
 /** POSIX-ish shell tokenizer (shlex.split port). Throws on unbalanced quotes. */
 function shellTokens(s) {
   const toks = [];
@@ -173,9 +201,12 @@ function guardBash(command, r, cwd) {
     const sub = args[0];
     const rest = args.slice(1);
 
-    if (r !== 'devloop' && WRITE_GIT.has(sub)) {
+    const readOnlyForm = (sub === 'branch' && isBranchRead(rest))
+      || (sub === 'worktree' && isWorktreeRead(rest));
+    if (r !== 'devloop' && WRITE_GIT.has(sub) && !readOnlyForm) {
       // Non-dev loops have no business moving HEAD either. Read-only =
-      // log/diff/show/status/blame/fetch/ls-files/grep/rev-parse.
+      // log/diff/show/status/blame/fetch/ls-files/grep/rev-parse, plus the
+      // listing forms of branch/worktree.
       C.deny(`Role '${r}' has read-only git. Only the devloop mutates the repo; ` +
         'reviewers comment via GitLab MCP, QA reads only.',
         { segment: segment.slice(0, 200) });
@@ -221,7 +252,7 @@ function guardBash(command, r, cwd) {
           '(hassam/<topic> or oneloop/<ticket>).', { segment: segment.slice(0, 200) });
       }
     }
-    if (sub === 'branch') {
+    if (sub === 'branch' && !isBranchRead(rest)) {
       const names = rest.filter((t) => !t.startsWith('-'));
       if (names.length && !BRANCH_RE.test(names[0]) && !PROTECTED.has(names[0])) {
         C.deny(`New branch '${names[0]}' violates naming policy ` +

@@ -123,6 +123,25 @@ expect_deny "backwards promotion (stage -> dev) is not a configured edge"
 run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin dev"}}'
 expect_deny "push to the base branch denied (protected, merges only)"
 
+# Regression: `git branch --list <glob>` is the idempotency check every loop is
+# told to run before creating anything. Treating it as a branch CREATION denied
+# it with a naming-policy message, which reads as "your name is wrong" to an
+# agent that was only looking. Listing forms are reads; mutating forms are not.
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch --list \"*ticket-3*\""}}'
+expect_allow "git branch --list <glob> allowed (it is a read)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch -a"}}'
+expect_allow "git branch -a allowed"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch --list \"oneloop/*\""}}'
+expect_allow "read-only roles may list branches"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git worktree list"}}'
+expect_allow "read-only roles may list worktrees"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch -D dev"}}'
+expect_deny "deleting a protected branch still denied"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch feature-x"}}'
+expect_deny "creating an off-namespace branch still denied"
+run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git branch -D oneloop/x"}}'
+expect_deny "read-only roles may not delete branches"
+
 # 5d. The label machine is declared in config/labels.json AND in the guard.
 #     Drift between them is invisible at runtime, so check it here.
 if node "$ROOT/scripts/verify-label-machine.mjs" >/dev/null 2>&1; then
