@@ -106,12 +106,21 @@ expect_deny "codereview may not merge"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git merge origin/dev"}}'
 expect_deny "non-devloop local merge denied"
 
-# 5c. MR targets follow config/branching.json (base = dev, size routing off),
-#     and promotion MRs are the ONLY ones allowed to have a protected source.
-run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"stage"}}' ONELOOP_SIZE_LABEL=Minor
-expect_deny "ticket MR targeting stage denied (base is dev)"
-run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"dev"}}' ONELOOP_SIZE_LABEL=Minor
-expect_allow "ticket MR targeting dev allowed"
+# 5c. MR targets follow config/branching.json (size routing off), and promotion
+#     MRs are the ONLY ones allowed to have a protected source. The base branch
+#     is read from config, not hardcoded: the loop lane bases on dev and the
+#     one-shot lane bases on stage, and a suite that asserts one of them is a
+#     second source of truth for the branch layout — which is the drift this
+#     repo keeps paying for. What is invariant is the RULE: a ticket MR targets
+#     the configured base and nothing else.
+BASE_BRANCH=$(ONELOOP_HOME="$ROOT" node -e '
+  process.stdout.write(require("'"$ROOT"'/hooks/_common.js").branching().base);
+')
+NOT_BASE=$([ "$BASE_BRANCH" = "dev" ] && echo stage || echo dev)
+run git-guard.js devloop "$(printf '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"%s"}}' "$NOT_BASE")" ONELOOP_SIZE_LABEL=Minor
+expect_deny "ticket MR targeting $NOT_BASE denied (base is $BASE_BRANCH)"
+run git-guard.js devloop "$(printf '{"hook_event_name":"PreToolUse","tool_name":"mcp__gitlab__create_merge_request","tool_input":{"source_branch":"oneloop/ticket-4-x","target_branch":"%s"}}' "$BASE_BRANCH")" ONELOOP_SIZE_LABEL=Minor
+expect_allow "ticket MR targeting $BASE_BRANCH allowed (the configured base)"
 # The dev -> stage cases below depend on whether THIS fleet configures that
 # promotion. Lane A (loop) runs with "promotions": [] so it owns dev alone and
 # cannot merge into the other lane's branch; a fleet with the default topology
