@@ -515,6 +515,18 @@ function summariseToolInput(detail: string | null): string {
   return JSON.stringify(o).slice(0, 160);
 }
 
+/**
+ * Loops config/loops.json enables, or null when the file is missing/invalid
+ * (in which case the supervisor schedules everything, so nothing is parked).
+ * Re-read per call: parking a loop should show up without a dashboard restart.
+ */
+function enabledLoopNames(): Set<string> | null {
+  const cfg = readJson<{ enabled?: unknown }>(path.join(ROOT, 'config', 'loops.json'), {});
+  return Array.isArray(cfg.enabled) && cfg.enabled.length
+    ? new Set(cfg.enabled.map(String))
+    : null;
+}
+
 function state() {
   const now = Date.now();
 
@@ -527,18 +539,25 @@ function state() {
     "SELECT ts FROM events WHERE event = 'supervisor_start' ORDER BY id DESC LIMIT 1");
   const supStartMs = supStart ? parseTs(supStart.ts) : 0;
 
+  // A PARKED loop (absent from config/loops.json) is not scheduled at all, so
+  // judging it against its cadence paints it red for a silence that is the
+  // configuration working. "Overdue" and "switched off" must not look alike.
+  const enabledLoops = enabledLoopNames();
+
   const heartbeats = rows<{ loop: string; last_run: string | null; last_ok: string | null; last_error: string | null }>(
     'SELECT * FROM heartbeats').map((h) => {
     const age = h.last_run ? (now - parseTs(h.last_run)) / 1000 : Infinity;
     const exp = EXPECTED_S[h.loop] || 600;
     const ranThisProcess = h.last_run ? parseTs(h.last_run) >= supStartMs : false;
+    const parked = enabledLoops !== null && !enabledLoops.has(h.loop);
     return {
       ...h,
       age_s: Number.isFinite(age) ? Math.round(age) : null,
       expected_s: exp,
+      parked,
       // amber past 1.25x schedule, red past 2x (matches the loop_dead rule)
-      status: age < 1.25 * exp ? 'green' : age < 2 * exp ? 'amber' : 'red',
-      stale: !ranThisProcess,
+      status: parked ? 'dim' : age < 1.25 * exp ? 'green' : age < 2 * exp ? 'amber' : 'red',
+      stale: !parked && !ranThisProcess,
       // Only surface an error the CURRENT process actually produced.
       last_error: ranThisProcess ? h.last_error : null,
       pre_restart_error: !ranThisProcess && h.last_error ? h.last_error : null,

@@ -159,6 +159,19 @@ expect_allow "git tag --list allowed for a read-only role"
 run git-guard.js qa '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git tag v9.9.9"}}'
 expect_deny "git tag <name> still denied"
 
+# Regression: shell REDIRECTIONS are not arguments. `git push -u origin
+# oneloop/ticket-3-x 2>&1` was denied with "Branch '2>&1' violates naming
+# policy" — the tokenizer is a word splitter, not a shell, so `2>&1` arrived as
+# a second refspec. Agents redirect stderr on almost every command.
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push -u origin oneloop/ticket-3-x 2>&1"}}'
+expect_allow "push with 2>&1 allowed (redirection is not a refspec)"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin oneloop/ticket-3-x > /tmp/push.log 2>&1"}}'
+expect_allow "push with a redirected log file allowed"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git log --oneline -3 >/tmp/out.txt"}}'
+expect_allow "attached redirection target ignored"
+run git-guard.js devloop '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push origin main 2>&1"}}'
+expect_deny "a redirection does not smuggle a protected-branch push past the guard"
+
 # 5d. The label machine is declared in config/labels.json AND in the guard.
 #     Drift between them is invisible at runtime, so check it here.
 if node "$ROOT/scripts/verify-label-machine.mjs" >/dev/null 2>&1; then

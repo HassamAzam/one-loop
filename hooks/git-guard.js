@@ -165,6 +165,31 @@ function shellSegments(s) {
   return segs;
 }
 
+/**
+ * Drop shell REDIRECTIONS from a tokenized command.
+ *
+ * shellTokens is a word splitter, not a shell: it hands back `2>&1` as an
+ * ordinary token. So `git push -u origin oneloop/ticket-3-x 2>&1` looked like a
+ * push of TWO refspecs, the second one named `2>&1`, and the guard denied the
+ * push with "Branch '2>&1' violates naming policy" — on a command whose branch
+ * name was perfectly correct. Agents redirect stderr constantly, so this hit
+ * the one call that matters most.
+ *
+ * Handles the three shapes: self-contained (`2>&1`, `&>`), operator followed by
+ * a target (`>`, `2>>`, `<`), and operator with the target attached (`>log`).
+ */
+function stripRedirections(toks) {
+  const out = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (/^\d*[<>]&\d*-?$/.test(t) || t === '&>' || t === '&>>') continue;   // 2>&1, >&2, &>
+    if (/^\d*(>>?|<<?<?)$/.test(t)) { i++; continue; }                      // > file, 2>> file
+    if (/^\d*(>>?|<)[^&]/.test(t)) continue;                                // >file, 2>>file
+    out.push(t);
+  }
+  return out;
+}
+
 function currentBranch(cwd) {
   try {
     const res = spawnSync('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'],
@@ -214,7 +239,7 @@ function guardBash(command, r, cwd) {
     if (!segment) continue;
     let toks;
     try {
-      toks = shellTokens(segment);
+      toks = stripRedirections(shellTokens(segment));
     } catch (_) {
       if (segment.includes('git')) {
         C.deny("Unparseable shell segment containing 'git'; simplify the command.",

@@ -83,6 +83,8 @@
   .dim{color:var(--muted);font-style:italic}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
   .dot.green{background:var(--green)}.dot.amber{background:var(--amber)}.dot.red{background:var(--red)}
+  /* a parked loop is switched off, not late — it must not read as a fault */
+  .dot.dim{background:transparent;border:1px solid var(--muted)}
   .lbl{color:var(--blue)}
   .marker{display:inline-block;background:#3d2e00;color:var(--amber);border:1px solid #5a4500;
           border-radius:9px;padding:0 6px;margin:0 2px;font-size:11px}
@@ -1169,15 +1171,19 @@ function renderOverview(s, c, deg) {
 
   setHTML('hb', s.heartbeats.map((h) => trow([
     td('<span class="dot ' + h.status + '"></span>' + esc(h.loop)),
-    td(h.age_s === null ? '<span class="muted">never ran</span>'
-      : 'last run ' + elapsed(h.last_run) + ' ago <span class="muted">(expect ~'
-        + Math.round(h.expected_s / 60) + 'm)</span>'),
-    td(h.last_error ? '<span class="red">' + esc(h.last_error) + '</span>'
-      : h.pre_restart_error
-        ? '<span class="dim" title="' + esc(h.pre_restart_error)
-          + '">failed before restart · not retried yet</span>'
-        : h.stale ? '<span class="dim">no run since restart</span>'
-          : '<span class="green">ok</span>'),
+    td(h.parked
+      ? '<span class="muted">not scheduled' + (h.last_run ? ' · last ran ' + elapsed(h.last_run) + ' ago' : '') + '</span>'
+      : h.age_s === null ? '<span class="muted">never ran</span>'
+        : 'last run ' + elapsed(h.last_run) + ' ago <span class="muted">(expect ~'
+          + Math.round(h.expected_s / 60) + 'm)</span>'),
+    td(h.parked
+      ? '<span class="dim" title="add it back to the enabled list to re-schedule it">parked in config/loops.json</span>'
+      : h.last_error ? '<span class="red">' + esc(h.last_error) + '</span>'
+        : h.pre_restart_error
+          ? '<span class="dim" title="' + esc(h.pre_restart_error)
+            + '">failed before restart · not retried yet</span>'
+          : h.stale ? '<span class="dim">no run since restart</span>'
+            : '<span class="green">ok</span>'),
   ])).join('') || trow([td('<span class="muted">no heartbeats yet</span>')]));
 
   setHTML('gates', s.gates.map((g) => trow([
