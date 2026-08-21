@@ -1,17 +1,16 @@
 {
   "_comment": "Branch topology + who may merge what. This is the file that turned the fleet from 'opens an MR and stops' into 'merges and promotes'. The sandbox project arbisoft/workstreamai carries three shadow branches — dev, stage, master — cut as a chain from the real arbisoft/erp branches of the same names, so dev -> stage -> master merges behave exactly as they do in the real repo. All three are PROTECTED on GitLab with push_access_level=0: nobody, human or bot, can push to them; the only way in is a merge request. That server-side rule is the real guarantee — everything below is the fleet's own copy of it, so an agent is told 'no' before it burns a turn discovering it.",
 
-  "_comment_base": "Branch every ticket is cut from and every ticket MR targets. sizeRouting=false retires the old Minor->stage / Major->dev split: in this repo everything lands on dev first and is promoted from there.",
+  "_comment_lane": "LANE A — the LOOP architecture. This fleet owns 'dev' and nothing else. The one-shot fleet (agentic end-to-end, separate checkout) owns 'stage'. The two lanes exist to compare orchestration architectures on identical work, so they must never write to each other's branch.",
+
+  "_comment_base": "Branch every ticket is cut from and every ticket MR targets. sizeRouting=false retires the old Minor->stage / Major->dev split: in this lane everything is cut from dev and lands back on dev.",
   "base": "dev",
   "sizeRouting": false,
 
   "protected": ["dev", "stage", "master", "main"],
 
-  "_comment_promotions": "The only merges allowed between protected branches, in order. 'auto' = a loop may perform it unattended; the stage -> master release stays human-triggered while we are running the pipeline only as far as QA.",
-  "promotions": [
-    { "from": "dev", "to": "stage", "actor": "devloop", "auto": true },
-    { "from": "stage", "to": "master", "actor": "devloop", "auto": false }
-  ],
+  "_comment_promotions": "EMPTY ON PURPOSE. The dev -> stage promotion is switched off for the duration of the two-lane comparison: 'stage' is the other lane's destination, and an automatic promotion out of dev would merge this lane's work into it, destroying the isolation the comparison depends on. With no promotions configured, git-guard denies every protected-branch merge, and the devloop merge prompt stops after the ticket MR lands on dev. Restore the two entries below to resume normal promotion behaviour:  {\"from\":\"dev\",\"to\":\"stage\",\"actor\":\"devloop\",\"auto\":true}, {\"from\":\"stage\",\"to\":\"master\",\"actor\":\"devloop\",\"auto\":false}",
+  "promotions": [],
 
   "_comment_ticketMerge": "A ticket MR may only be merged by 'actor', and only once the ticket carries requiresLabel — i.e. only after CodeReview has approved. hooks/git-guard.js verifies that label against live GitLab and fails CLOSED, so 'I think it was approved' is not a merge.",
   "ticketMerge": {
@@ -19,9 +18,9 @@
     "requiresLabel": "Ready to be Merged (Approved)"
   },
 
-  "_comment_deployGate": "Deployment of the shadow stage branch is a HUMAN act. QA therefore does not start when the ticket reaches In QA — it starts when a human records the deploy ('deployed' in a One Loop Slack channel, or the dashboard button). Set enabled=false to let QA run the moment a ticket is In QA.",
+  "_comment_deployGate": "Deployment is a HUMAN act in this lane — that is the architectural difference being measured, so it stays. QA does not start when the ticket reaches In QA; it starts when a human records the deploy ('deployed' in a One Loop Slack channel, or the dashboard button). ref is 'dev' now, not 'stage': with promotions off, dev IS what gets deployed to ws-ai-demo for this lane, and a gate watching 'stage' would never open. Set enabled=false to let QA run the moment a ticket is In QA.",
   "deployGate": {
     "enabled": true,
-    "ref": "stage"
+    "ref": "dev"
   }
 }
