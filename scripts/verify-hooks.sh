@@ -268,27 +268,44 @@ if command -v sqlite3 >/dev/null 2>&1; then
   esac
   rm -f "$SANDBOX/.env"
 
-  QA_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.qa.window_tokens)")
-  DEV_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops.devloop.window_tokens)")
+  # Which loops to exercise is read from the budget file, not hardcoded: this
+  # suite runs against both fleets, and the seven-loop one budgets qa/devloop
+  # while the agentic one budgets a single 'e2e'. Naming a loop the fleet does
+  # not budget makes the gate correctly find no share, do nothing, and look
+  # broken. Pick the first budgeted loop, and a second one only if there is one.
+  BUDGET_LOOPS=$(node -e "console.log(Object.keys(require('$ROOT/config/budgets.json').loops).join(' '))")
+  LOOP_A=$(echo "$BUDGET_LOOPS" | awk '{print $1}')
+  LOOP_B=$(echo "$BUDGET_LOOPS" | awk '{print ($2==""?$1:$2)}')
+  QA_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops['$LOOP_A'].window_tokens)")
+  DEV_SHARE=$(node -e "console.log(require('$ROOT/config/budgets.json').loops['$LOOP_B'].window_tokens)")
   FLEET_CAP=$(node -e "console.log(require('$ROOT/config/budgets.json').window_tokens)")
   QA_OVER=$(( QA_SHARE * 110 / 100 ))       # 110% of qa's share -> block qa only
   DEV_WARN=$(( DEV_SHARE * 88 / 100 ))      # 88% of devloop's share -> warn, not block
   FLEET_OVER=$(( FLEET_CAP * 103 / 100 ))   # just past the fleet ceiling -> block everyone
 
   # DB present but no quota_usage table yet -> still fail-open.
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  run budget-gate.js "$LOOP_A" '{"hook_event_name":"SessionStart"}'
   expect_allow "quota gate fails open when quota_usage is missing"
 
   # Past qa's own 5h share -> blocks qa only.
-  sqlite3 "$SANDBOX/state/oneloop.db" "$QDDL INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('qa', $QA_OVER);"
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  sqlite3 "$SANDBOX/state/oneloop.db" "$QDDL INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('$LOOP_A', $QA_OVER);"
+  run budget-gate.js "$LOOP_A" '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate blocks a loop past its window share";; *) bad "quota gate blocks a loop past its window share";; esac
-  run budget-gate.js automation '{"hook_event_name":"SessionStart"}'
-  expect_allow "another loop is unaffected by qa's exhausted share"
+  # Per-loop isolation only means anything when the fleet HAS more than one
+  # budgeted loop. In a single-loop fleet that loop's share IS the fleet
+  # ceiling, so blowing the share necessarily blows the ceiling and blocking
+  # "everyone" is the correct answer, not a leak. Asserting otherwise would be
+  # asserting the wrong behaviour, so state the skip instead of hiding it.
+  if [ "$LOOP_A" != "$LOOP_B" ]; then
+    run budget-gate.js "$LOOP_B" '{"hook_event_name":"SessionStart"}'
+    expect_allow "another loop is unaffected by $LOOP_A's exhausted share"
+  else
+    ok "per-loop isolation n/a (single-loop fleet: share == fleet ceiling)"
+  fi
 
   # 88% of devloop's window share -> warn, not block.
-  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('devloop', $DEV_WARN);"
-  run budget-gate.js devloop '{"hook_event_name":"SessionStart"}'
+  sqlite3 "$SANDBOX/state/oneloop.db" "DELETE FROM quota_usage; INSERT INTO quota_usage (loop, weighted_tokens) VALUES ('$LOOP_B', $DEV_WARN);"
+  run budget-gate.js "$LOOP_B" '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *additionalContext*) ok "quota gate warns at >=80% of a share";; *) bad "quota gate warns at >=80% of a share";; esac
 
   # Usage older than the 5h window must age out of the window reckoning.
@@ -306,10 +323,10 @@ if command -v sqlite3 >/dev/null 2>&1; then
   # state/PAUSE-QUOTA: machine-set park after a real subscription limit.
   # Blocks while live, and self-clears once its reset time has passed.
   "$NODE" -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({until:new Date(Date.now()+3600e3).toISOString(),kind:'session',reason:'verify'}))" "$SANDBOX/state/PAUSE-QUOTA"
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  run budget-gate.js "$LOOP_A" '{"hook_event_name":"SessionStart"}'
   case "$OUT" in *'"continue":false'*|*'"continue": false'*) ok "quota gate honours state/PAUSE-QUOTA";; *) bad "quota gate honours state/PAUSE-QUOTA";; esac
   "$NODE" -e "require('fs').writeFileSync(process.argv[1], JSON.stringify({until:new Date(Date.now()-60e3).toISOString(),kind:'session',reason:'verify'}))" "$SANDBOX/state/PAUSE-QUOTA"
-  run budget-gate.js qa '{"hook_event_name":"SessionStart"}'
+  run budget-gate.js "$LOOP_A" '{"hook_event_name":"SessionStart"}'
   expect_allow "an expired PAUSE-QUOTA no longer blocks"
   rm -f "$SANDBOX/state/PAUSE-QUOTA" "$SANDBOX/state/".quota-warned-*
 else
